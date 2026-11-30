@@ -106,6 +106,7 @@ test("legacy tenant admin sessions clear browser state instead of returning 403"
         withSearchPath: async (_schema: string, fn: () => unknown) => fn(),
       },
       getTenantBySlug: async (slug: string) => slug === "tenant" ? tenant : defaultTenant,
+      getSetupExtra: async () => null,
       isSetupComplete: async () => true,
     },
     auth: {

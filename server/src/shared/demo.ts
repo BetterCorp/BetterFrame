@@ -16,7 +16,7 @@ export async function demoTenant(repo: Repository): Promise<Tenant | null> {
 
 /** Legacy customer tenants may also be named demo; only the stored ID is managed. */
 export async function demoTenantHidden(repo: Repository, enabled: boolean | undefined, tenant: Tenant): Promise<boolean> {
-  if (enabled) return false;
+  if (enabled || tenant.schema_name === "public") return false;
   return (await demoTenant(repo))?.id === tenant.id;
 }
 

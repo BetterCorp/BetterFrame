@@ -41,6 +41,7 @@ test("proxy auth checks return HTTP statuses and bind admin sessions to the auth
     repo: {
       adapter: { dialect: () => "postgres", withSearchPath: async (_schema: string, fn: () => unknown) => fn() },
       getTenantBySlug: async (slug: string) => slug === "a" ? tenant : defaultTenant,
+      getSetupExtra: async () => null,
       isSetupComplete: async () => true,
       getUserByUsername: async () => null,
     },

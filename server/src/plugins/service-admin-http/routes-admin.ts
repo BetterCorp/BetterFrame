@@ -3291,10 +3291,12 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const layoutIds = [...new Set((Array.isArray(raw) ? raw : raw ? [raw] : []).map(String))];
     const defaultLayoutId = String(body?.["default_layout_id"] ?? "") || null;
     const existing = new Set((await deps.repo.listLayouts()).filter(l => !l.simple_vms_source_id).map(l => l.id));
-    if (layoutIds.some(id => !existing.has(id)) || (defaultLayoutId && !layoutIds.includes(defaultLayoutId))) {
+    const { autoAssignAll } = await deps.repo.getDisplayDefaults();
+    const assigned = autoAssignAll ? [...existing] : layoutIds;
+    if (assigned.some(id => !existing.has(id)) || (defaultLayoutId && !assigned.includes(defaultLayoutId))) {
       return new Response("Default layout must be selected from the assigned layouts", { status: 400 });
     }
-    await deps.repo.setSetupExtra("display_defaults", { layoutIds, defaultLayoutId });
+    await deps.repo.setSetupExtra("display_defaults", { layoutIds: assigned, defaultLayoutId, ...(autoAssignAll ? { autoAssignAll } : {}) });
     return new Response(null, { status: 302, headers: { location: "/admin/settings" } });
   });
 

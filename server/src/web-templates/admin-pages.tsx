@@ -5406,7 +5406,7 @@ export function TenantEditPage(props: TenantEditPageProps) {
 
 interface SettingsPageProps {
   layouts?: Array<{ id: string; name: string }>;
-  displayDefaults?: { layoutIds: string[]; defaultLayoutId: string | null };
+  displayDefaults?: { layoutIds: string[]; defaultLayoutId: string | null; autoAssignAll?: true };
   cloudAccounts: any[];
   ablesignAccounts: any[];
   updateSchedule: UpdateSchedule;
@@ -5433,9 +5433,11 @@ export function SettingsPage(props: SettingsPageProps) {
 
       <div class="card" style="margin-bottom:1.5rem">
         <h2>New display layouts</h2>
-        <p>Automatically assign these layouts when a display is created. Existing displays keep their assignments.</p>
+        <p>{props.displayDefaults?.autoAssignAll
+          ? "New demo displays receive all eligible layouts in this tenant."
+          : "Automatically assign these layouts when a display is created. Existing displays keep their assignments."}</p>
         <form method="POST" action="/admin/settings/display-defaults">
-          {(props.layouts ?? []).map(layout => (
+          {props.displayDefaults?.autoAssignAll ? "" : (props.layouts ?? []).map(layout => (
             <label style="display:block;margin-bottom:0.5rem">
               <input type="checkbox" name="layout_ids" value={layout.id} checked={props.displayDefaults?.layoutIds.includes(layout.id) ?? false} /> {layout.name}
             </label>
@@ -5448,7 +5450,7 @@ export function SettingsPage(props: SettingsPageProps) {
               ))}
             </select>
           </label>
-          <p>Choose a default from the layouts selected above.</p>
+          {props.displayDefaults?.autoAssignAll ? "" : <p>Choose a default from the layouts selected above.</p>}
           <button type="submit" class="btn btn-primary btn-sm">Save Display Defaults</button>
         </form>
       </div>

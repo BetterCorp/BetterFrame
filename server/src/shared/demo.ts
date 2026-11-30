@@ -16,34 +16,61 @@ export async function demoTenant(repo: Repository): Promise<Tenant | null> {
 
 /** Legacy customer tenants may also be named demo; only the stored ID is managed. */
 export async function demoTenantHidden(repo: Repository, enabled: boolean | undefined, tenant: Tenant): Promise<boolean> {
-  if (enabled || tenant.slug !== DEMO_SLUG) return false;
+  if (enabled) return false;
   return (await demoTenant(repo))?.id === tenant.id;
 }
 
 export async function visibleTenants(repo: Repository, enabled: boolean | undefined): Promise<Tenant[]> {
   const tenants = await repo.listTenants();
-  if (enabled || !tenants.some(t => t.slug === DEMO_SLUG)) return tenants;
+  if (enabled) return tenants;
   const hidden = await demoTenant(repo);
   return tenants.filter(t => t.id !== hidden?.id);
 }
 
-export async function demoAvailable(repo: Repository, enabled: boolean): Promise<boolean> {
+export async function demoAvailable(repo: Repository, enabled: boolean, tenantSlug = ""): Promise<boolean> {
   if (!enabled) return false;
   const tenant = await demoTenant(repo);
-  if (!tenant?.is_active) return false;
+  if (!tenant?.is_active || (tenantSlug && tenant.slug !== tenantSlug)) return false;
   if (tenant.max_kiosks == null) return true;
   const count = await repo.adapter.withSearchPath(tenant.schema_name, () =>
     repo.adapter.get<{ count: string }>("SELECT count(*) FROM kiosks"));
   return Number(count?.count) < tenant.max_kiosks;
 }
 
-export async function prepareDemo(repo: Repository, enabled: boolean): Promise<Tenant | null> {
+export async function prepareDemo(repo: Repository, enabled: boolean, tenantSlug = "", defaultLayoutName = ""): Promise<Tenant | null> {
   if (!enabled) return null;
   if (repo.adapter.dialect() !== "postgres") throw Error("Demo requires PostgreSQL tenant isolation");
   return repo.adapter.withSearchPath("public", () => repo.transact(async () => {
     await repo.adapter.get("SELECT pg_advisory_xact_lock(1642060916)");
     const existing = await demoTenant(repo);
-    if (existing) return existing.is_active ? existing : null;
+    if (existing) {
+      if (tenantSlug && existing.slug !== tenantSlug) throw Error("A different demo tenant is already registered");
+      return existing.is_active ? existing : null;
+    }
+    if (tenantSlug) {
+      const tenant = await repo.adapter.get<Tenant>("SELECT * FROM public.tenants WHERE slug = ? FOR UPDATE", [tenantSlug]);
+      if (!tenant?.is_active || !/^tenant_[\w-]+$/.test(tenant.schema_name)) {
+        throw Error("Configured demo tenant must be an existing active tenant with its own schema");
+      }
+      await repo.adapter.withSearchPath(tenant.schema_name, async () => {
+        await repo.adapter.exec('LOCK TABLE "' + tenant.schema_name + '".kiosks IN SHARE ROW EXCLUSIVE MODE');
+        if (await repo.adapter.get("SELECT id FROM kiosks LIMIT 1")) {
+          throw Error("Demo tenant must have no kiosks when it is first configured");
+        }
+        const defaults = await repo.getDisplayDefaults();
+        const layouts = (await repo.listLayouts()).filter(layout => !layout.simple_vms_source_id);
+        const defaultLayout = layouts.find(layout => layout.id === defaults.defaultLayoutId)
+          ?? layouts.find(layout => layout.name === defaultLayoutName);
+        if (!defaultLayout) throw Error("Configure a startup layout for the demo tenant");
+        await repo.setSetupExtra("display_defaults", { autoAssignAll: true, defaultLayoutId: defaultLayout.id });
+      });
+      if (tenant.max_kiosks == null) {
+        await repo.updateTenant(tenant.id, { max_kiosks: 1000 });
+        tenant.max_kiosks = 1000;
+      }
+      await repo.setSetupExtra(MARKER, tenant.id);
+      return tenant;
+    }
     if (await repo.getTenantBySlug(DEMO_SLUG)) throw Error("Reserved demo tenant slug is already in use");
     const tenant = await repo.createTenant({ name: "Demo", slug: DEMO_SLUG, max_kiosks: 1000 });
     await createTenantSchema(repo.adapter, tenant.slug, { info: () => {}, warn: () => {} });
@@ -59,10 +86,10 @@ export async function prepareDemo(repo: Repository, enabled: boolean): Promise<T
 }
 
 export async function enrollDemo(repo: Repository, auth: AuthApi, secrets: SecretsApi,
-  enabled: boolean, code: string, pollingSecret: string | undefined): Promise<void> {
+  enabled: boolean, code: string, pollingSecret: string | undefined, tenantSlug = ""): Promise<void> {
   if (!enabled) throw Error("Demo unavailable");
   const tenant = await demoTenant(repo);
-  if (!tenant?.is_active) throw Error("Demo unavailable");
+  if (!tenant?.is_active || (tenantSlug && tenant.slug !== tenantSlug)) throw Error("Demo unavailable");
   await repo.adapter.withSearchPath(tenant.schema_name, () => repo.transact(async () => {
     // Serialize capacity checks across API instances; pairing itself locks its code.
     const current = await repo.adapter.get<{ is_active: boolean; max_kiosks: number | null }>(

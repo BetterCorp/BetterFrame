@@ -711,13 +711,14 @@ export class Repository {
   }
 
   /** Defaults apply once, when a display is created. Deleted and recorder-scoped layouts are ignored. */
-  async getDisplayDefaults(): Promise<{ layoutIds: string[]; defaultLayoutId: string | null }> {
-    const raw = await this.getSetupExtra("display_defaults") as { layoutIds?: unknown; defaultLayoutId?: unknown } | null;
+  async getDisplayDefaults(): Promise<{ layoutIds: string[]; defaultLayoutId: string | null; autoAssignAll?: true }> {
+    const raw = await this.getSetupExtra("display_defaults") as { layoutIds?: unknown; defaultLayoutId?: unknown; autoAssignAll?: unknown } | null;
     const existing = new Set((await this.listLayouts()).filter(l => !l.simple_vms_source_id).map(l => l.id));
-    const layoutIds = Array.isArray(raw?.layoutIds)
+    const autoAssignAll = raw?.autoAssignAll === true;
+    const layoutIds = autoAssignAll ? [...existing] : Array.isArray(raw?.layoutIds)
       ? [...new Set(raw.layoutIds.filter((id): id is string => typeof id === "string" && existing.has(id)))] : [];
     const defaultLayoutId = typeof raw?.defaultLayoutId === "string" && layoutIds.includes(raw.defaultLayoutId) ? raw.defaultLayoutId : null;
-    return { layoutIds, defaultLayoutId };
+    return { layoutIds, defaultLayoutId, ...(autoAssignAll ? { autoAssignAll: true as const } : {}) };
   }
 
   async listDisplaysForKiosk(kioskId: string): Promise<Display[]> {

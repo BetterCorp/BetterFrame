@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Test OS update boot safety
         run: python3 -m unittest discover -s deploy/rauc/tests -v
       - name: Test shared client behavior
@@ -118,7 +118,7 @@ jobs:
           sha256sum "$out" > "${out}.sha256"
 
       - name: Upload to GitHub Release (ioBOX firmware)
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: |
@@ -165,7 +165,7 @@ jobs:
 
       - name: Upload artifact (always)
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: betterframe-iobox-${{ matrix.variant }}
           path: |
@@ -214,7 +214,7 @@ jobs:
             libwebkitgtk-6.0-dev libssl-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.rust_target }}
 
@@ -261,7 +261,7 @@ jobs:
           cp "$BF_CLIENT_FIRMWARE_PUBLIC_KEY_PATH" "${bin}.pub.pem"
 
       - name: Upload to GitHub Release (binary)
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: |
@@ -272,7 +272,7 @@ jobs:
 
       - name: Upload artifact (always)
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: betterframe-kiosk-${{ matrix.firmware_target }}
           path: |
@@ -302,7 +302,7 @@ jobs:
     steps:
       - name: Pull signed kiosk binary for server import
         if: env.BF_AUTOIMPORT_URL != '' && env.BF_AUTOIMPORT_API_KEY != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: betterframe-kiosk-${{ matrix.firmware_target }}
           path: client/
@@ -356,7 +356,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install GStreamer SDK
         shell: powershell
         env:
@@ -421,7 +421,7 @@ jobs:
           [IO.File]::WriteAllText("$artifact.sig", $signature)
           Remove-Item $env:BF_WINDOWS_SIGNING_KEY, "$artifact.sig.raw"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: betterframe-windows-client-x86_64
           path: |
@@ -437,7 +437,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: betterframe-windows-client-x86_64
           path: client
@@ -455,7 +455,7 @@ jobs:
       BF_AUTOIMPORT_URL: ${{ secrets.BF_AUTOIMPORT_URL }}
       BF_AUTOIMPORT_API_KEY: ${{ secrets.BF_AUTOIMPORT_API_KEY }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: betterframe-windows-client-x86_64
           path: client
@@ -479,7 +479,7 @@ jobs:
             '.ok == true and (.release_id | type == "string" and length > 0) and .sha256 == $hash' \
             "$bin.import-response.json" > /dev/null
       - name: Upload Windows installer to GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: |
@@ -503,7 +503,7 @@ jobs:
           format: spdx-json
           upload-release-assets: false
       - name: Upload SBOM to GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: betterframe-${{ inputs.version }}.spdx.json
@@ -530,7 +530,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Pull kiosk aarch64 binary from this run's artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: betterframe-kiosk-betterframe-rpi5-aarch64
           path: staging/
@@ -619,7 +619,7 @@ jobs:
 
       - name: Build Pi image (pi-gen)
         id: pigen
-        uses: usimd/pi-gen-action@v1.11.0
+        uses: usimd/pi-gen-action@cec66cba86bdcd23984e6a79ea4e9251d90bc798 # v1.11.0
         with:
           image-name: betterframe-client-${{ inputs.version }}
           stage-list: stage0 stage1 stage2 ./deploy/pi-gen/stage-betterframe-client
@@ -670,7 +670,7 @@ jobs:
       # Ship the A/B image (not the original stock one). The original is
       # discarded — only useful if you can't run repartition for some reason.
       - name: Upload A/B image to GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: ${{ steps.repartition.outputs.ab-image-path }}
@@ -734,7 +734,7 @@ jobs:
 
       - name: Upload RAUC bundle to GitHub Release
         if: ${{ steps.raucb.outputs.bundle-path != '' }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: ${{ steps.raucb.outputs.bundle-path }}
@@ -788,7 +788,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Pull kiosk x86_64 binary from this run's artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: betterframe-kiosk-betterframe-pc-x86_64
           path: staging/
@@ -819,7 +819,7 @@ jobs:
           echo "bootfs-path=$bootfs" >> "$GITHUB_OUTPUT"
 
       - name: Upload PC x86_64 image to GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: ${{ steps.x86build.outputs.image-path }}
@@ -855,7 +855,7 @@ jobs:
 
       - name: Upload PC x86_64 RAUC bundle to GitHub Release
         if: ${{ steps.x86raucb.outputs.bundle-path != '' }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: ${{ steps.x86raucb.outputs.bundle-path }}

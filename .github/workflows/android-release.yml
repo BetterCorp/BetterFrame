@@ -78,7 +78,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android
       - uses: gradle/actions/setup-gradle@v4

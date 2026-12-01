@@ -24,7 +24,7 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android
       - uses: gradle/actions/setup-gradle@v4
@@ -98,7 +98,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Android smoke tests and signed release upgrade continuity
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 29
           arch: x86_64
@@ -106,7 +106,7 @@ jobs:
           disable-animations: true
           script: bash "$GITHUB_WORKSPACE/client/android/scripts/test-viewer.sh"
       - name: Android 16 target SDK smoke tests
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 36
           arch: x86_64
@@ -116,7 +116,7 @@ jobs:
       - name: Remove disposable signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP/android-ci-key" "$RUNNER_TEMP/android-upgrade"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: android-viewer-build

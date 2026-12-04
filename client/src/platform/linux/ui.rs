@@ -8,6 +8,7 @@ mod web_policy;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -239,11 +240,7 @@ fn activate(app: &Application) {
     let (topology_tx, topology_rx) = mpsc::sync_channel(1);
     let monitors = WidgetExt::display(&pairing_window).monitors();
     cache_gtk_outputs(&monitors);
-    let reconcile_tx = tx.clone();
-    monitors.connect_items_changed(move |monitors, _, _, _| {
-        cache_gtk_outputs(monitors);
-        let _ = reconcile_tx.send(WorkerMsg::ReconcileDisplays);
-    });
+    watch_monitor_changes(&monitors, tx.clone());
 
     let recovery_tx = tx.clone();
     std::thread::spawn(move || loop {
@@ -668,6 +665,7 @@ fn activate(app: &Application) {
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 WorkerMsg::ReconcileDisplays => {
+                    cache_gtk_outputs(&WidgetExt::display(&pairing_window_clone).monitors());
                     let bundle = CURRENT_BUNDLE.with(|bundle| bundle.borrow().clone());
                     let auth = CURRENT_AUTH.with(|auth| auth.borrow().clone());
                     if let (Some(bundle), Some((server, key))) = (bundle, auth) {
@@ -1468,14 +1466,52 @@ fn monitor_connector(monitor: &gtk::gdk::Monitor, index: usize) -> String {
     monitor.connector().map_or_else(|| format!("Display-{}", index + 1), |name| name.to_string())
 }
 
+fn watch_monitor_changes(monitors: &gtk::gio::ListModel, tx: mpsc::Sender<WorkerMsg>) {
+    let pending = Rc::new(Cell::new(false));
+    let schedule = move || {
+        if pending.replace(true) {
+            return;
+        }
+        let pending = pending.clone();
+        let tx = tx.clone();
+        // Wayland can publish the list entry before its properties arrive.
+        gtk::glib::timeout_add_local_once(Duration::from_millis(100), move || {
+            pending.set(false);
+            let _ = tx.send(WorkerMsg::ReconcileDisplays);
+        });
+    };
+    let watch = {
+        let schedule = schedule.clone();
+        move |monitor: gtk::gdk::Monitor| {
+            let schedule = schedule.clone();
+            monitor.connect_notify_local(None, move |_, property| {
+                if matches!(property.name(), "connector" | "geometry" | "scale" | "scale-factor") {
+                    schedule();
+                }
+            });
+        }
+    };
+    for monitor in monitors.iter::<gtk::gdk::Monitor>().flatten() {
+        watch(monitor);
+    }
+    monitors.connect_items_changed(move |monitors, position, _, added| {
+        for index in position..position + added {
+            if let Some(monitor) = monitors.item(index).and_downcast::<gtk::gdk::Monitor>() {
+                watch(monitor);
+            }
+        }
+        schedule();
+    });
+}
+
 fn cache_gtk_outputs(monitors: &gtk::gio::ListModel) {
     let outputs = monitors.iter::<gtk::gdk::Monitor>().flatten().map(|monitor| {
         let geometry = monitor.geometry();
-        let scale = monitor.scale_factor();
+        let scale = monitor.scale();
         GtkOutput {
             connector: monitor.connector().map(|name| name.to_string()),
-            width: (geometry.width() * scale) as u32,
-            height: (geometry.height() * scale) as u32,
+            width: (f64::from(geometry.width()) * scale).round() as u32,
+            height: (f64::from(geometry.height()) * scale).round() as u32,
         }
     }).collect();
     *GTK_OUTPUTS.lock().unwrap() = outputs;
@@ -1530,7 +1566,9 @@ fn resolve_display_topology(
     let mut anonymous = Vec::new();
     for (index, monitor) in gtk_outputs.iter().enumerate() {
         let Some(name) = monitor.connector.as_ref() else {
-            anonymous.push(index);
+            if monitor.width > 0 && monitor.height > 0 {
+                anonymous.push(index);
+            }
             continue;
         };
         let normalized = normalized_output_name(name);
@@ -4107,6 +4145,21 @@ mod display_tests {
             assert!(matches_output(), "window {index} must be fullscreen on {} at {}x{}; got {}x{}",
                 names[index], geometry.width(), geometry.height(), window.width(), window.height());
         }
+
+        let (notification_tx, notification_rx) = mpsc::channel();
+        watch_monitor_changes(&display.monitors(), notification_tx);
+        // Existing monitors can notify their geometry and scale without a
+        // change to the GDK monitor list.
+        monitors[0].notify("geometry");
+        monitors[0].notify("scale");
+        let notification_deadline = Instant::now() + Duration::from_secs(2);
+        let mut reconciled = false;
+        while Instant::now() < notification_deadline && !reconciled {
+            while context.pending() { context.iteration(false); }
+            reconciled = matches!(notification_rx.try_recv(), Ok(WorkerMsg::ReconcileDisplays));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reconciled, "monitor property changes must schedule reconciliation");
 
         bundle.displays.clear();
         render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", Some(&topology));

@@ -1301,13 +1301,13 @@ export function registerKioskRoutes(
             id: display.id,
             name: display.name,
           });
-        } else if (display.is_available !== false) {
+        } else if (display.is_available !== false || display.actual_power_state !== "unknown" || display.actual_power_state_at != null) {
           await repo.updateDisplay(display.id, {
             is_available: false,
             actual_power_state: "unknown",
             actual_power_state_at: null,
           });
-          disconnectedCount += 1;
+          if (display.is_available !== false) disconnectedCount += 1;
         }
       }
       displaySpan?.end({

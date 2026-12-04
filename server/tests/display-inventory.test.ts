@@ -32,7 +32,7 @@ test("inventory updates availability and keeps layout controls tied to the enabl
   const attached = {
     id: "attached", name: "Wall", native_name: "HDMI-A-1", index: 0,
     width_px: 1920, height_px: 1080, is_enabled: false, is_available: null as boolean | null,
-    actual_power_state: "unknown", kiosk_id: kiosk.id,
+    actual_power_state: "unknown", actual_power_state_at: null as string | null, kiosk_id: kiosk.id,
   };
   const spare = { ...attached, id: "spare", name: "Spare", native_name: "DP-2", index: 1, is_enabled: true };
   const displays = new Map([[attached.id, attached], [spare.id, spare]]);
@@ -81,6 +81,13 @@ test("inventory updates availability and keeps layout controls tied to the enabl
   assert.equal(attached.actual_power_state, "unknown");
   assert.ok(!displays.has(spare.id), "unused missing displays are removed");
   assert.match(await fragment(), /Disconnected/);
+
+  // A kiosk-wide wake can update stored power after the unplug was reported.
+  attached.actual_power_state = "awake";
+  attached.actual_power_state_at = new Date().toISOString();
+  await report([]);
+  assert.equal(attached.actual_power_state, "unknown");
+  assert.equal(attached.actual_power_state_at, null);
 
   await report([attached.native_name]);
   assert.equal(displays.get(attached.id), attached);

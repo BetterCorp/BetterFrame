@@ -904,7 +904,7 @@ fn send_heartbeat_now(server_url: &str, kiosk_key: &str) -> bool {
     // cannot deliver an older inventory after a newer one.
     let _guard = HEARTBEAT_LOCK.lock().unwrap();
     let bundle_version = BUNDLE_VERSION.lock().ok().and_then(|v| v.clone());
-    let raw_displays = query_displays();
+    let raw_displays = query_display_topology().outputs;
     let bundle_displays = CURRENT_BUNDLE
         .with(|b| b.borrow().as_ref().map(|b| b.normalized_displays()))
         .unwrap_or_default();
@@ -1481,18 +1481,20 @@ fn cache_gtk_outputs(monitors: &gtk::gio::ListModel) {
     *GTK_OUTPUTS.lock().unwrap() = outputs;
 }
 
-/// DRM tracks physical connections even while an output is in standby.
-/// GTK also exposes virtual outputs that have no DRM port.
-fn query_displays() -> Vec<(String, u32, u32)> {
-    let gtk_outputs = GTK_OUTPUTS.lock().unwrap().clone();
-    query_display_inventory(std::path::Path::new("/sys/class/drm"), &gtk_outputs)
+struct DisplayTopology {
+    outputs: Vec<(String, u32, u32)>,
+    monitor_names: Vec<Option<String>>,
 }
 
-fn query_display_inventory(
-    root: &std::path::Path,
-    gtk_outputs: &[GtkOutput],
-) -> Vec<(String, u32, u32)> {
-    let mut physical_names = std::collections::HashSet::new();
+/// DRM tracks physical connections even while an output is in standby.
+/// GTK also exposes virtual outputs that have no DRM port.
+fn query_display_topology() -> DisplayTopology {
+    let gtk_outputs = GTK_OUTPUTS.lock().unwrap().clone();
+    read_display_topology(std::path::Path::new("/sys/class/drm"), &gtk_outputs)
+}
+
+fn read_display_topology(root: &std::path::Path, gtk_outputs: &[GtkOutput]) -> DisplayTopology {
+    let mut disconnected = std::collections::HashSet::new();
     let mut outputs = Vec::new();
     if let Ok(entries) = fs::read_dir(root) {
         for entry in entries.flatten() {
@@ -1501,42 +1503,79 @@ fn query_display_inventory(
             let filename = entry.file_name();
             let filename = filename.to_string_lossy();
             let name = filename.split_once('-').map_or(filename.as_ref(), |(_, name)| name);
-            let normalized = normalized_output_name(name);
             match status.trim() {
-                "connected" => { physical_names.insert(normalized.clone()); }
+                "connected" => {}
                 "disconnected" => {
-                    physical_names.insert(normalized);
+                    disconnected.insert(normalized_output_name(name));
                     continue;
                 }
                 _ => continue,
             }
             let modes = fs::read_to_string(path.join("modes")).unwrap_or_default();
-            let dimensions = modes.lines().find_map(parse_drm_mode).or_else(|| {
-                gtk_outputs.iter().find(|output| {
-                    output.connector.as_deref().is_some_and(|connector| normalized_output_name(connector) == normalized)
-                }).map(|output| (output.width, output.height))
-            });
-            let (width, height) = dimensions.unwrap_or_default();
+            let (width, height) = modes.lines().find_map(parse_drm_mode).unwrap_or_default();
             outputs.push((name.to_owned(), width, height));
         }
     }
-    // With no connector names to distinguish monitors, preserve the legacy
-    // positional mapping when GTK and DRM see the same number of outputs.
-    let use_positional_mapping = outputs.len() == gtk_outputs.len()
-        && gtk_outputs.iter().all(|output| output.connector.is_none());
-    for (index, output) in gtk_outputs.iter().enumerate() {
-        let name = match output.connector.as_deref() {
-            // Physical outputs have already been handled by DRM. This also
-            // excludes unplugged outputs waiting to leave the GTK model.
-            Some(name) if physical_names.contains(&normalized_output_name(name)) => continue,
-            Some(name) => name.to_owned(),
-            None if use_positional_mapping => continue,
-            None => format!("Display-{}", index + 1),
+    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    resolve_display_topology(outputs, &disconnected, gtk_outputs)
+}
+
+fn resolve_display_topology(
+    mut outputs: Vec<(String, u32, u32)>,
+    disconnected: &std::collections::HashSet<String>,
+    gtk_outputs: &[GtkOutput],
+) -> DisplayTopology {
+    let mut unused_ports: Vec<_> = (0..outputs.len()).collect();
+    let mut monitor_names = vec![None; gtk_outputs.len()];
+    let mut anonymous = Vec::new();
+    for (index, monitor) in gtk_outputs.iter().enumerate() {
+        let Some(name) = monitor.connector.as_ref() else {
+            anonymous.push(index);
+            continue;
         };
-        outputs.push((name, output.width, output.height));
+        let normalized = normalized_output_name(name);
+        if let Some(port) = unused_ports.iter().position(|&port| normalized_output_name(&outputs[port].0) == normalized) {
+            let (connector, width, height) = &mut outputs[unused_ports.remove(port)];
+            monitor_names[index] = Some(connector.clone());
+            if (*width, *height) == (0, 0) {
+                (*width, *height) = (monitor.width, monitor.height);
+            }
+        } else if !disconnected.contains(&normalized) {
+            monitor_names[index] = Some(name.clone());
+            outputs.push((name.clone(), monitor.width, monitor.height));
+        }
+    }
+
+    // Older compositors can omit connector names. Match available modes
+    // first, then use the same ordering as legacy physical assignments.
+    anonymous.retain(|&index| {
+        let monitor = &gtk_outputs[index];
+        let port = unused_ports.iter().position(|&port| {
+            let (_, width, height) = outputs[port];
+            (width, height) == (monitor.width, monitor.height) && width > 0 && height > 0
+        });
+        if let Some(port) = port {
+            monitor_names[index] = Some(outputs[unused_ports.remove(port)].0.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let assigned_count = anonymous.len().min(unused_ports.len());
+    for (&index, port) in anonymous.iter().zip(unused_ports) {
+        let (connector, width, height) = &mut outputs[port];
+        monitor_names[index] = Some(connector.clone());
+        if (*width, *height) == (0, 0) {
+            (*width, *height) = (gtk_outputs[index].width, gtk_outputs[index].height);
+        }
+    }
+    for (ordinal, index) in anonymous.into_iter().skip(assigned_count).enumerate() {
+        let name = format!("Display-{}", ordinal + 1);
+        monitor_names[index] = Some(name.clone());
+        outputs.push((name, gtk_outputs[index].width, gtk_outputs[index].height));
     }
     outputs.sort_by(|a, b| a.0.cmp(&b.0));
-    outputs
+    DisplayTopology { outputs, monitor_names }
 }
 
 fn parse_drm_mode(mode: &str) -> Option<(u32, u32)> {
@@ -1760,18 +1799,13 @@ fn assigned_output(display: &crate::bundle::BundleDisplayWithLayouts, native: &[
 fn assigned_monitor<'a>(
     display: &BundleDisplayWithLayouts,
     monitors: &'a [gtk::gdk::Monitor],
-    native: Option<&[String]>,
+    native: &[String],
+    monitor_names: &[Option<String>],
     legacy_index: usize,
 ) -> Option<&'a gtk::gdk::Monitor> {
-    let names: Vec<_> = monitors.iter().enumerate()
-        .map(|(index, monitor)| monitor_connector(monitor, index)).collect();
-    let target = assigned_output(display, native.unwrap_or(&names), legacy_index)?;
-    let index = current_output_index(&target, &names).or_else(|| {
-        let native = native?;
-        if native.len() == monitors.len() && monitors.iter().all(|monitor| monitor.connector().is_none()) {
-            return current_output_index(&target, native);
-        }
-        None
+    let target = normalized_output_name(&assigned_output(display, native, legacy_index)?);
+    let index = monitor_names.iter().position(|name| {
+        name.as_deref().is_some_and(|name| normalized_output_name(name) == target)
     })?;
     monitors.get(index)
 }
@@ -1793,8 +1827,8 @@ fn render_bundle(
     server_url: &str,
     kiosk_key: &str,
 ) {
-    let native_names: Vec<_> = query_displays().into_iter().map(|(name, _, _)| name).collect();
-    render_bundle_with_monitors(app, pairing_window, bundle, server_url, kiosk_key, Some(&native_names));
+    let topology = query_display_topology();
+    render_bundle_with_monitors(app, pairing_window, bundle, server_url, kiosk_key, Some(&topology));
 }
 
 fn render_bundle_with_monitors(
@@ -1803,7 +1837,7 @@ fn render_bundle_with_monitors(
     bundle: KioskBundle,
     server_url: &str,
     kiosk_key: &str,
-    native_names: Option<&[String]>,
+    topology: Option<&DisplayTopology>,
 ) {
     set_reported_bundle_version(&bundle.version);
     let previous_bundle = CURRENT_BUNDLE.with(|b| b.borrow().clone());
@@ -1831,10 +1865,20 @@ fn render_bundle_with_monitors(
     // Collect camera IDs actually referenced in layout cells.
     let gdk_monitors: Vec<gtk::gdk::Monitor> = WidgetExt::display(pairing_window)
         .monitors().iter::<gtk::gdk::Monitor>().flatten().collect();
+    let fixture_names;
+    let (native_names, monitor_names) = if let Some(topology) = topology {
+        let native_names = topology.outputs.iter().map(|(name, _, _)| name.clone()).collect::<Vec<_>>();
+        (native_names, topology.monitor_names.as_slice())
+    } else {
+        let native_names = gdk_monitors.iter().enumerate()
+            .map(|(index, monitor)| monitor_connector(monitor, index)).collect::<Vec<_>>();
+        fixture_names = native_names.iter().cloned().map(Some).collect::<Vec<_>>();
+        (native_names, fixture_names.as_slice())
+    };
     let displays: Vec<_> = bundle.normalized_displays().into_iter().enumerate()
         .filter_map(|(index, display)| {
-            let monitor = assigned_monitor(&display, &gdk_monitors, native_names, index);
-            (monitor.is_some() || native_names.is_none()).then_some((display, monitor))
+            let monitor = assigned_monitor(&display, &gdk_monitors, &native_names, monitor_names, index);
+            (monitor.is_some() || topology.is_none()).then_some((display, monitor))
         }).collect();
     let mut valid_webs = std::collections::HashSet::new();
     for (display, _) in &displays {
@@ -3965,10 +4009,12 @@ mod display_tests {
         let monitor = WidgetExt::display(&pairing).monitors().item(0).and_downcast::<gtk::gdk::Monitor>().unwrap();
         let connector = monitor_connector(&monitor, 0);
         bundle.displays[0].native_name=Some(connector.clone());bundle.displays[0].physical_index=Some(0);
-        let missing=vec!["disconnected-output".into()];
-        render_bundle_with_monitors(&app,&pairing,bundle.clone(),"http://127.0.0.1:1","fixture",Some(&missing));
+        let mut topology = DisplayTopology { outputs: Vec::new(), monitor_names: vec![None] };
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
         assert!(DISPLAYS.with(|d|d.borrow().is_empty()));
-        render_bundle_with_monitors(&app,&pairing,bundle.clone(),"http://127.0.0.1:1","fixture",Some(&[connector]));
+        topology.outputs.push((connector.clone(), 800, 600));
+        topology.monitor_names[0] = Some(connector);
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
         DISPLAYS.with(|d|assert!(d.borrow()["second"].window.is_visible(), "reconnecting restores the cached assignment without a bundle edit"));
         bundle.displays.clear();
         render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", None);
@@ -3986,23 +4032,29 @@ mod display_tests {
         let connector = temp.join("card1-HDMI-A-1");
         fs::create_dir_all(&connector).unwrap();
         let virtual_output = ("HEADLESS-1".to_string(), 1280, 720);
-        let anonymous_output = ("Display-3".to_string(), 800, 600);
+        let anonymous_output = ("Display-1".to_string(), 800, 600);
         let gtk_outputs = [
             GtkOutput { connector: Some("HEADLESS-1".into()), width: 1280, height: 720 },
             GtkOutput { connector: Some("HDMI-1".into()), width: 1920, height: 1080 },
             GtkOutput { connector: None, width: 800, height: 600 },
         ];
         fs::write(connector.join("status"), "disconnected").unwrap();
-        let virtual_inventory = query_display_inventory(&temp, &gtk_outputs);
-
+        let virtual_topology = read_display_topology(&temp, &gtk_outputs);
         fs::write(connector.join("status"), "connected").unwrap();
-        let connected_inventory = query_display_inventory(&temp, &gtk_outputs);
+        let connected_topology = read_display_topology(&temp, &gtk_outputs);
+        fs::write(connector.join("modes"), "1920x1080\n").unwrap();
+        let unnamed_topology = read_display_topology(&temp, &[
+            GtkOutput { connector: None, width: 800, height: 600 },
+            GtkOutput { connector: None, width: 1920, height: 1080 },
+        ]);
         fs::remove_dir_all(&temp).unwrap();
 
-        assert_eq!(virtual_inventory, vec![anonymous_output.clone(), virtual_output.clone()]);
-        assert_eq!(connected_inventory, vec![
-            anonymous_output, ("HDMI-A-1".to_string(), 1920, 1080), virtual_output,
-        ]);
+        let physical_output = ("HDMI-A-1".to_string(), 1920, 1080);
+        assert_eq!(virtual_topology.outputs, vec![anonymous_output.clone(), virtual_output.clone()]);
+        assert_eq!(virtual_topology.monitor_names, vec![Some("HEADLESS-1".into()), None, Some("Display-1".into())]);
+        assert_eq!(connected_topology.outputs, vec![anonymous_output.clone(), physical_output.clone(), virtual_output]);
+        assert_eq!(unnamed_topology.outputs, vec![anonymous_output, physical_output]);
+        assert_eq!(unnamed_topology.monitor_names, vec![Some("Display-1".into()), Some("HDMI-A-1".into())]);
     }
 
     #[test]
@@ -4028,10 +4080,14 @@ mod display_tests {
                 "idle_timeout_seconds": 0, "sleep_timeout_seconds": 0,
             })).collect::<Vec<_>>(),
         })).unwrap();
+        let topology = DisplayTopology {
+            outputs: names.iter().map(|name| (name.clone(), 800, 600)).collect(),
+            monitor_names: names.iter().cloned().map(Some).collect(),
+        };
         // Keep a pairing window mapped on the compositor's default output at startup.
         pairing.fullscreen();
         pairing.present();
-        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&names));
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
 
         let context = gtk::glib::MainContext::default();
         for index in 0..names.len() {
@@ -4053,7 +4109,7 @@ mod display_tests {
         }
 
         bundle.displays.clear();
-        render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", Some(&names));
+        render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", Some(&topology));
         pairing.close();
     }
 

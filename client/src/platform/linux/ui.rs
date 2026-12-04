@@ -1474,33 +1474,33 @@ fn cache_gtk_outputs(monitors: &gtk::gio::ListModel) {
 }
 
 /// DRM tracks physical connections even while an output is in standby.
-/// Fall back to the compositor in virtual sessions without DRM connectors.
+/// Virtual sessions can expose compositor outputs without a connected DRM port.
 fn query_displays() -> Vec<(String, u32, u32)> {
     let gtk_outputs = GTK_OUTPUTS.lock().unwrap().clone();
-    query_drm_displays(std::path::Path::new("/sys/class/drm"), &gtk_outputs)
-        .unwrap_or(gtk_outputs)
+    query_display_inventory(std::path::Path::new("/sys/class/drm"), &gtk_outputs)
 }
 
-fn query_drm_displays(
+fn query_display_inventory(
     root: &std::path::Path,
     gtk_outputs: &[(String, u32, u32)],
-) -> Option<Vec<(String, u32, u32)>> {
-    let mut found_connector = false;
+) -> Vec<(String, u32, u32)> {
+    let Ok(entries) = fs::read_dir(root) else { return gtk_outputs.to_vec(); };
+    let mut disconnected = std::collections::HashSet::new();
     let mut outputs = Vec::new();
-    for entry in fs::read_dir(root).ok()?.flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         let Ok(status) = fs::read_to_string(path.join("status")) else { continue; };
+        let filename = entry.file_name();
+        let filename = filename.to_string_lossy();
+        let name = filename.split_once('-').map_or(filename.as_ref(), |(_, name)| name);
         match status.trim() {
-            "connected" => found_connector = true,
+            "connected" => {}
             "disconnected" => {
-                found_connector = true;
+                disconnected.insert(normalized_output_name(name));
                 continue;
             }
             _ => continue,
         }
-        let filename = entry.file_name();
-        let filename = filename.to_string_lossy();
-        let name = filename.split_once('-').map_or(filename.as_ref(), |(_, name)| name);
         let modes = fs::read_to_string(path.join("modes")).unwrap_or_default();
         let dimensions = modes.lines().find_map(parse_drm_mode).or_else(|| {
             gtk_outputs.iter().find(|(output, _, _)| normalized_output_name(output) == normalized_output_name(name))
@@ -1509,8 +1509,15 @@ fn query_drm_displays(
         let (width, height) = dimensions.unwrap_or_default();
         outputs.push((name.to_owned(), width, height));
     }
+    if outputs.is_empty() {
+        // A virtual output can coexist with unplugged physical ports. Exclude
+        // physical outputs that GTK has not yet removed from its monitor list.
+        outputs.extend(gtk_outputs.iter().filter(|(name, _, _)| {
+            !disconnected.contains(&normalized_output_name(name))
+        }).cloned());
+    }
     outputs.sort_by(|a, b| a.0.cmp(&b.0));
-    found_connector.then_some(outputs)
+    outputs
 }
 
 fn parse_drm_mode(mode: &str) -> Option<(u32, u32)> {
@@ -1740,7 +1747,14 @@ fn assigned_monitor<'a>(
     let names: Vec<_> = monitors.iter().enumerate()
         .map(|(index, monitor)| monitor_connector(monitor, index)).collect();
     let target = assigned_output(display, native.unwrap_or(&names), legacy_index)?;
-    current_output_index(&target, &names).and_then(|index| monitors.get(index))
+    let index = current_output_index(&target, &names).or_else(|| {
+        let native = native?;
+        if native.len() == monitors.len() && monitors.iter().all(|monitor| monitor.connector().is_none()) {
+            return current_output_index(&target, native);
+        }
+        None
+    })?;
+    monitors.get(index)
 }
 
 fn reconcile_display_monitor(window: &ApplicationWindow, monitor: Option<&gtk::gdk::Monitor>) {
@@ -3940,6 +3954,30 @@ mod display_tests {
         bundle.displays.clear();
         render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", None);
         pairing.close();
+    }
+
+    #[test]
+    fn virtual_display_inventory_survives_disconnected_drm_ports() {
+        use super::*;
+
+        let temp = std::env::temp_dir().join(format!(
+            "bf-display-topology-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let connector = temp.join("card1-HDMI-A-1");
+        fs::create_dir_all(&connector).unwrap();
+        let virtual_output = ("HEADLESS-1".to_string(), 1280, 720);
+        let physical = ("HDMI-1".to_string(), 1920, 1080);
+        let gtk_outputs = [virtual_output.clone(), physical];
+        fs::write(connector.join("status"), "disconnected").unwrap();
+        let virtual_inventory = query_display_inventory(&temp, &gtk_outputs);
+
+        fs::write(connector.join("status"), "connected").unwrap();
+        let connected_inventory = query_display_inventory(&temp, &gtk_outputs);
+        fs::remove_dir_all(&temp).unwrap();
+
+        assert_eq!(virtual_inventory, vec![virtual_output]);
+        assert_eq!(connected_inventory, vec![("HDMI-A-1".to_string(), 1920, 1080)]);
     }
 
     #[test]

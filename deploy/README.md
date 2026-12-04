@@ -7,7 +7,7 @@ BetterFrame ships as **two artifacts**, deployable in any combination:
 | Variant      | What it runs                              | Where it runs                |
 |--------------|-------------------------------------------|------------------------------|
 | **bf-server**| Docker compose (server + Angie + Node-RED)| Coolify / VM / on-prem box   |
-| **bf-client**| Rust kiosk binary + cage + A/B OS        | Pi 5 or x86 wall PC          |
+| **bf-client**| Rust kiosk binary + Sway + A/B OS        | Pi 5 or x86 wall PC          |
 | **Windows**  | Native agent/app + RTSP camera rendering | Windows wall PC              |
 | *bf-aio*     | Both, single Pi                            | **Demo / single-site only**  |
 

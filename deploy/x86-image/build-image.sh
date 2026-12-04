@@ -111,7 +111,8 @@ cp "${REPO_ROOT}/deploy/systemd/betterframe-seal-key.sh" "${WORK}/root/tmp/bf-fi
 cp "${REPO_ROOT}/deploy/scripts/randomize-image-users.sh" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/tmpfiles/betterframe-kiosk.conf" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/udev/90-betterframe-no-hid.rules" "${WORK}/root/tmp/bf-files/"
-cp "${REPO_ROOT}/deploy/pam.d/cage" "${WORK}/root/tmp/bf-files/cage.pam"
+cp "${REPO_ROOT}/deploy/pam.d/betterframe-kiosk" "${WORK}/root/tmp/bf-files/betterframe-kiosk.pam"
+cp "${REPO_ROOT}/deploy/sway/betterframe.conf" "${WORK}/root/tmp/bf-files/betterframe-sway.conf"
 cp "${REPO_ROOT}/deploy/rauc/system-x86.conf" "${WORK}/root/tmp/bf-files/rauc-system.conf"
 cp "${REPO_ROOT}/deploy/systemd/rauc.service" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/dbus/de.pengutronix.rauc.service" "${WORK}/root/tmp/bf-files/"
@@ -187,7 +188,8 @@ install -d -m 755 /etc/systemd/system/systemd-journal-flush.service.d
 install -m 644 /tmp/bf-files/flush-storage.conf /etc/systemd/system/systemd-journal-flush.service.d/betterframe.conf
 systemctl enable var-log-journal.mount betterframe-log-upload.service
 
-install -m 644 /tmp/bf-files/cage.pam /etc/pam.d/cage
+install -m 644 /tmp/bf-files/betterframe-kiosk.pam /etc/pam.d/betterframe-kiosk
+install -D -m 644 /tmp/bf-files/betterframe-sway.conf /etc/sway/betterframe.conf
 install -m 755 /tmp/bf-files/betterframe-firmware-rollback.sh /usr/local/sbin/betterframe-firmware-rollback.sh
 install -m 644 /tmp/bf-files/betterframe-rauc-mark-good.service /etc/systemd/system/betterframe-rauc-mark-good.service
 install -m 755 /tmp/bf-files/betterframe-rauc-mark-good.sh /usr/local/sbin/betterframe-rauc-mark-good.sh
@@ -205,18 +207,6 @@ After=betterframe-seal-key.service
 TPMUNIT
 install -d -m 755 /etc/systemd/system/betterframe-log-upload.service.d
 cp /etc/systemd/system/betterframe-kiosk.service.d/tpm-storage.conf /etc/systemd/system/betterframe-log-upload.service.d/tpm-storage.conf
-install -d -m 755 /etc/sway
-cat > /etc/sway/betterframe.conf <<'SWAY'
-default_border none
-default_floating_border none
-focus_follows_mouse no
-exec /bin/sh -c '/opt/betterframe/kiosk/betterframe-kiosk; /usr/bin/swaymsg exit'
-SWAY
-cat > /etc/systemd/system/betterframe-kiosk.service.d/x86-compositor.conf <<'SWAYUNIT'
-[Service]
-ExecStart=
-ExecStart=/bin/sh -lc 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; exec /usr/bin/sway --config /etc/sway/betterframe.conf'
-SWAYUNIT
 install -m 755 /tmp/bf-files/randomize-image-users.sh /usr/local/sbin/randomize-image-users.sh
 install -m 644 /tmp/bf-files/betterframe-kiosk.conf /etc/tmpfiles.d/betterframe-kiosk.conf
 install -m 644 /tmp/bf-files/90-betterframe-no-hid.rules /etc/udev/rules.d/90-betterframe-no-hid.rules

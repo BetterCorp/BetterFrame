@@ -34,6 +34,7 @@ import {
   EntityEditPage,
   KiosksPage,
   KioskEditPage,
+  KioskDisplaysFragment,
   LabelsPage,
   LayoutsPage,
   LayoutNewPage,
@@ -2497,6 +2498,26 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
 
   // ---- Kiosk edit/delete/labels ---------------------------------------------
 
+  const kioskDisplayLayouts = async (kiosk: { id: string; display_id: string | null }) => {
+    const displays = await deps.repo.listDisplaysForKiosk(kiosk.id);
+    if (!displays.length && kiosk.display_id) {
+      const legacyDisplay = await deps.repo.getDisplayById(kiosk.display_id);
+      if (legacyDisplay) displays.push(legacyDisplay);
+    }
+    const rows = [];
+    for (const display of displays) {
+      const layouts = display.is_enabled ? await deps.repo.listLayoutsForDisplay(display.id) : [];
+      rows.push({ display, layouts });
+    }
+    return rows;
+  };
+
+  app.get("/admin/kiosks/:id/displays/fragment", async (event) => {
+    const kiosk = await deps.repo.getKioskById(getRouterParam(event, "id") ?? "");
+    if (!kiosk) return new Response(null, { status: 404 });
+    return htmlFragment(KioskDisplaysFragment(await kioskDisplayLayouts(kiosk)));
+  });
+
   app.get("/admin/kiosks/:id", async (event) => {
     const user = event.context.user!;
     const id = (getRouterParam(event, "id") ?? "");
@@ -2507,18 +2528,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       name: kl.name,
       role: kl.role,
     }));
-    let displays = await deps.repo.listDisplaysForKiosk(id);
-    if (!displays.length && kiosk.display_id) {
-      const legacyDisplay = await deps.repo.getDisplayById(kiosk.display_id);
-      if (legacyDisplay) displays = [legacyDisplay];
-    }
-    const displayLayouts = [];
-    for (const display of displays) {
-      displayLayouts.push({
-        display,
-        layouts: await deps.repo.listLayoutsForDisplay(display.id),
-      });
-    }
+    const displayLayouts = await kioskDisplayLayouts(kiosk);
     const localLayoutIds = [...new Set(displayLayouts.filter(({ display }) => display.is_enabled)
       .flatMap(({ layouts }) => layouts.map((layout) => layout.id)))];
     const localCameras = new Map((await deps.repo.camerasForLayoutIds(localLayoutIds)).map((camera) => [camera.id, camera]));
@@ -2535,7 +2545,6 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       kiosk,
       labels: kioskLabels,
       allLabels: await deps.repo.listLabels(),
-      displays,
       displayLayouts,
       localCameras: [...localCameras.values()].filter((camera) => camera.type === "onvif"),
       gpioBindings,
@@ -3102,7 +3111,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       const display = await deps.repo.getDisplayById(displayId);
       const attached = await deps.repo.listLayoutsForDisplay(displayId);
       const isAttached = attached.some((l) => l.id === layoutId);
-      if (display?.kiosk_id && isAttached) {
+      if (display?.kiosk_id && display.is_enabled && isAttached) {
         getCoordinator().sendToKiosk(display.kiosk_id, {
           type: "layout-switch",
           display_id: displayId,

@@ -2479,6 +2479,52 @@ function OperatorConsoleCard(props: { kiosk: Kiosk }) {
   );
 }
 
+function displayAvailabilityBadge(display: Display) {
+  if (display.is_available === true) return <span class="badge badge-green">Connected</span>;
+  if (display.is_available === false) return <span class="badge badge-gray">Disconnected</span>;
+  return <span class="badge badge-gray">Unknown</span>;
+}
+
+export function KioskDisplaysFragment(rows: NonNullable<KioskEditProps["displayLayouts"]>) {
+  if (!rows.length) return <p style="color:#999">No displays associated with this kiosk</p>;
+  return (
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name</th><th>Resolution</th><th>Connection</th><th>Power</th><th>Layout</th></tr></thead>
+        <tbody>
+          {rows.map(({ display, layouts }) => (
+            <tr>
+              <td>
+                <a href={`/admin/displays/${display.id}`}><strong>{display.name}</strong></a>
+                {!display.is_enabled && <span class="badge badge-gray" style="margin-left:.5rem">Disabled</span>}
+              </td>
+              <td>{String(display.width_px)}x{String(display.height_px)}<br /><small>Index {String(display.index)}</small></td>
+              <td>{displayAvailabilityBadge(display)}</td>
+              <td>{powerBadge(display.actual_power_state)}</td>
+              <td>
+                {display.is_enabled && (layouts.length ? (
+                  <form method="post" action={`/admin/displays/${display.id}/layout`}
+                    hx-post={`/admin/displays/${display.id}/layout`} hx-swap="none"
+                    style="display:flex; gap:.5rem; align-items:center">
+                    <select name="layout_id" aria-label={`Layout for ${display.name}`} class="form-input">
+                      {layouts.map((layout) => (
+                        <option value={layout.id} selected={layout.id === display.active_layout_id}>
+                          {layout.name}{layout.id === display.active_layout_id ? " (active)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="submit" class="btn btn-sm">Switch</button>
+                  </form>
+                ) : <span style="color:#999">No attached layouts</span>)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function KioskEditPage(props: KioskEditProps) {
   const k = props.kiosk;
   const localLayouts = [...new Map((props.displayLayouts ?? [])
@@ -2566,47 +2612,6 @@ export function KioskEditPage(props: KioskEditProps) {
                   "hx-swap": "none",
                 }}
               >Standby</button>
-            </div>
-          ) : null}
-
-          {props.displayLayouts && props.displayLayouts.length > 0 ? (
-            <div style="margin-top:1rem; padding-top:1rem; border-top:1px solid #eee">
-              <div style="font-size:0.85rem; font-weight:600; margin-bottom:0.5rem">Switch Layout By Display</div>
-              <div style="display:grid; gap:0.75rem">
-                {props.displayLayouts.map(({ display, layouts }) => (
-                  <form
-                    method="post"
-                    action={`/admin/displays/${String(display.id)}/layout`}
-                    style="display:grid; grid-template-columns:minmax(130px, 0.8fr) minmax(180px, 1fr) auto; gap:0.5rem; align-items:center"
-                    {...{
-                      "hx-post": `/admin/displays/${String(display.id)}/layout`,
-                      "hx-swap": "none",
-                    }}
-                  >
-                    <div style="font-size:0.85rem">
-                      <a href={`/admin/displays/${String(display.id)}`}><strong>{display.name}</strong></a>
-                      <div style="color:#666; font-size:0.75rem">{String(display.width_px)}x{String(display.height_px)}</div>
-                    </div>
-                    {layouts.length > 0 ? (
-                      <select name="layout_id" class="form-input">
-                        {layouts.map((l) => (
-                          <option
-                            value={String(l.id)}
-                            selected={l.id === display.active_layout_id}
-                          >{l.name}{l.id === display.active_layout_id ? " (active)" : ""}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span style="color:#999; font-size:0.85rem">No attached layouts</span>
-                    )}
-                    <button
-                      type="submit"
-                      class="btn btn-sm"
-                      disabled={layouts.length === 0}
-                    >Switch</button>
-                  </form>
-                )).join("")}
-              </div>
             </div>
           ) : null}
 
@@ -2708,25 +2713,10 @@ export function KioskEditPage(props: KioskEditProps) {
         {/* Associated displays */}
         <div class="card" style="margin-bottom:1.5rem">
           <h2 style="margin:0 0 1rem; font-size:1.1rem">Displays</h2>
-          {props.displays && props.displays.length > 0 ? (
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Name</th><th>Resolution</th><th>Index</th><th>Power</th></tr></thead>
-                <tbody>
-                  {props.displays.map((d) => (
-                    <tr>
-                      <td><a href={`/admin/displays/${d.id}`}><strong>{d.name}</strong></a></td>
-                      <td>{String(d.width_px)}x{String(d.height_px)}</td>
-                      <td>{String(d.index)}</td>
-                      <td>{powerBadge(d.actual_power_state)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p style="color:#999">No displays associated with this kiosk</p>
-          )}
+          <div hx-get={`/admin/kiosks/${k.id}/displays/fragment`}
+            hx-trigger="every 5s [!this.contains(document.activeElement)]" hx-swap="innerHTML">
+            {KioskDisplaysFragment(props.displayLayouts ?? (props.displays ?? []).map((display) => ({ display, layouts: [] })))}
+          </div>
         </div>
 
         {props.firmwareReleases && (
@@ -3848,6 +3838,7 @@ export function DisplayEditPage(props: DisplayEditPageProps) {
           <h2 style="margin:0 0 1rem; font-size:1.1rem">Display Info</h2>
           <div style="color:#666; font-size:0.85rem; margin-bottom:1rem">
             <div>Index: {String(d.index)}</div>
+            <div>Connection {displayAvailabilityBadge(d)}</div>
             <div>Resolution: {String(d.width_px)}x{String(d.height_px)} <span style="color:#999">(reported by kiosk)</span></div>
             <div>Power: {powerBadge(d.actual_power_state)} {d.actual_power_state_at ? <span style="color:#999">as of <LocalTime value={d.actual_power_state_at} /></span> : ""}</div>
             {d.kiosk_id && (
@@ -3864,7 +3855,7 @@ export function DisplayEditPage(props: DisplayEditPageProps) {
               );
             })()}
           </div>
-          {props.attachedLayouts.length > 0 && d.kiosk_id ? (
+          {props.attachedLayouts.length > 0 && d.kiosk_id && d.is_enabled ? (
             <div style="margin-bottom:1rem; padding:0.75rem; background:#f9fafb; border-radius:4px">
               <div style="font-size:0.85rem; font-weight:600; margin-bottom:0.5rem">Switch Layout Now</div>
               <form

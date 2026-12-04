@@ -217,6 +217,7 @@ export interface SetupState {
 
 export interface Display {
   native_name?: string | null;
+  is_available: boolean | null;
   id: string;
   name: string;
   index: number; // unique

@@ -568,8 +568,10 @@ jobs:
              deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files/
           cp deploy/udev/90-betterframe-no-hid.rules \
              deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files/
-          cp deploy/pam.d/cage \
-             deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files/cage.pam
+          cp deploy/pam.d/betterframe-kiosk \
+             deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files/betterframe-kiosk.pam
+          cp deploy/sway/betterframe.conf \
+             deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files/betterframe-sway.conf
           cp deploy/plymouth/betterframe/betterframe.plymouth \
              deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files/
           cp deploy/plymouth/betterframe/betterframe.script \

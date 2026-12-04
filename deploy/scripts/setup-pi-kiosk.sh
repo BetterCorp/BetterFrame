@@ -4,19 +4,19 @@
 # What it does (every step idempotent — safe to re-run for updates):
 #   1. clone or `git pull` the BetterFrame repo into the invoking user's home
 #   2. install OS deps: Docker + compose, GTK4/GStreamer/WebKit dev libs,
-#      cage + seatd, rust toolchain (via rustup) if missing
+#      Sway + seatd, rust toolchain (via rustup) if missing
 #   3. bring up the Docker stack (server + Angie proxy + Node-RED) via
 #      `docker compose up -d --build`
 #   4. build the Rust kiosk binary as the invoking user, install to
 #      /opt/betterframe/kiosk/betterframe-kiosk
-#   5. provision the unprivileged `bfkiosk` user + cage PAM stack + systemd
+#   5. provision the unprivileged `bfkiosk` user + Sway PAM stack + systemd
 #      unit, disable any display manager, set multi-user.target as default
 #   6. enable + start the kiosk service
 #
 # Re-run after every git change to pull + rebuild + redeploy.
 #
 # Usage:  sudo ./deploy/scripts/setup-pi-kiosk.sh [client|server|both]
-#         client = kiosk-only host (Rust binary + cage + systemd unit)
+#         client = kiosk-only host (Rust binary + Sway + systemd unit)
 #         server = headless server host (Docker stack only, no kiosk)
 #         both   = single-box install of both (default)
 #
@@ -150,12 +150,12 @@ if [ "${INSTALL_SERVER}" = "1" ]; then
 fi
 
 # ----------------------------------------------------------------------------
-# 4. Kiosk runtime deps (GTK/GStreamer/WebKit + cage + seatd)
+# 4. Kiosk runtime deps (GTK/GStreamer/WebKit + Sway + seatd)
 # ----------------------------------------------------------------------------
 if [ "${INSTALL_KIOSK}" = "1" ]; then
   echo "==> Installing kiosk runtime deps"
   apt-get install -y --no-install-recommends \
-    cage seatd \
+    sway seatd \
     libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
     libwebkitgtk-6.0-dev pkg-config build-essential \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
@@ -327,7 +327,8 @@ for name in ['default','left_ptr','arrow','watch','hand2','text','xterm',
     /usr/share/icons/betterframe-empty/cursor.theme 100 2>/dev/null || true
 
   echo "==> Installing PAM + systemd unit + firmware rollback hook"
-  install -m 644 "${REPO_ROOT}/deploy/pam.d/cage" /etc/pam.d/cage
+  install -m 644 "${REPO_ROOT}/deploy/pam.d/betterframe-kiosk" /etc/pam.d/betterframe-kiosk
+  install -D -m 644 "${REPO_ROOT}/deploy/sway/betterframe.conf" /etc/sway/betterframe.conf
   install -m 755 "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.py" /usr/local/sbin/betterframe-trusted-cas.py
   install -m 644 "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.service" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.path" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.timer" /etc/systemd/system/
   systemctl enable betterframe-trusted-cas.service betterframe-trusted-cas.path betterframe-trusted-cas.timer

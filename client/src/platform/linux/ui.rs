@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 static HEARTBEAT_LOCK: Mutex<()> = Mutex::new(());
-static GTK_OUTPUTS: Mutex<Vec<(String, u32, u32)>> = Mutex::new(Vec::new());
+static GTK_OUTPUTS: Mutex<Vec<GtkOutput>> = Mutex::new(Vec::new());
 static FIRMWARE_LOCK: Mutex<()> = Mutex::new(());
 static OS_UPDATE_LOCK: Mutex<()> = Mutex::new(());
 static FIRMWARE_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -1457,24 +1457,32 @@ fn install_idle_watchdog() {
     });
 }
 
+#[derive(Clone)]
+struct GtkOutput {
+    connector: Option<String>,
+    width: u32,
+    height: u32,
+}
+
 fn monitor_connector(monitor: &gtk::gdk::Monitor, index: usize) -> String {
     monitor.connector().map_or_else(|| format!("Display-{}", index + 1), |name| name.to_string())
 }
 
 fn cache_gtk_outputs(monitors: &gtk::gio::ListModel) {
-    let mut outputs: Vec<_> = monitors.iter::<gtk::gdk::Monitor>().flatten().enumerate()
-        .map(|(index, monitor)| {
-            let geometry = monitor.geometry();
-            let scale = monitor.scale_factor();
-            (monitor_connector(&monitor, index), (geometry.width() * scale) as u32, (geometry.height() * scale) as u32)
-        })
-        .collect();
-    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    let outputs = monitors.iter::<gtk::gdk::Monitor>().flatten().map(|monitor| {
+        let geometry = monitor.geometry();
+        let scale = monitor.scale_factor();
+        GtkOutput {
+            connector: monitor.connector().map(|name| name.to_string()),
+            width: (geometry.width() * scale) as u32,
+            height: (geometry.height() * scale) as u32,
+        }
+    }).collect();
     *GTK_OUTPUTS.lock().unwrap() = outputs;
 }
 
 /// DRM tracks physical connections even while an output is in standby.
-/// Virtual sessions can expose compositor outputs without a connected DRM port.
+/// GTK also exposes virtual outputs that have no DRM port.
 fn query_displays() -> Vec<(String, u32, u32)> {
     let gtk_outputs = GTK_OUTPUTS.lock().unwrap().clone();
     query_display_inventory(std::path::Path::new("/sys/class/drm"), &gtk_outputs)
@@ -1482,39 +1490,47 @@ fn query_displays() -> Vec<(String, u32, u32)> {
 
 fn query_display_inventory(
     root: &std::path::Path,
-    gtk_outputs: &[(String, u32, u32)],
+    gtk_outputs: &[GtkOutput],
 ) -> Vec<(String, u32, u32)> {
-    let Ok(entries) = fs::read_dir(root) else { return gtk_outputs.to_vec(); };
-    let mut disconnected = std::collections::HashSet::new();
+    let mut physical_names = std::collections::HashSet::new();
     let mut outputs = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(status) = fs::read_to_string(path.join("status")) else { continue; };
-        let filename = entry.file_name();
-        let filename = filename.to_string_lossy();
-        let name = filename.split_once('-').map_or(filename.as_ref(), |(_, name)| name);
-        match status.trim() {
-            "connected" => {}
-            "disconnected" => {
-                disconnected.insert(normalized_output_name(name));
-                continue;
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(status) = fs::read_to_string(path.join("status")) else { continue; };
+            let filename = entry.file_name();
+            let filename = filename.to_string_lossy();
+            let name = filename.split_once('-').map_or(filename.as_ref(), |(_, name)| name);
+            let normalized = normalized_output_name(name);
+            match status.trim() {
+                "connected" => { physical_names.insert(normalized.clone()); }
+                "disconnected" => {
+                    physical_names.insert(normalized);
+                    continue;
+                }
+                _ => continue,
             }
-            _ => continue,
+            let modes = fs::read_to_string(path.join("modes")).unwrap_or_default();
+            let dimensions = modes.lines().find_map(parse_drm_mode).or_else(|| {
+                gtk_outputs.iter().find(|output| {
+                    output.connector.as_deref().is_some_and(|connector| normalized_output_name(connector) == normalized)
+                }).map(|output| (output.width, output.height))
+            });
+            let (width, height) = dimensions.unwrap_or_default();
+            outputs.push((name.to_owned(), width, height));
         }
-        let modes = fs::read_to_string(path.join("modes")).unwrap_or_default();
-        let dimensions = modes.lines().find_map(parse_drm_mode).or_else(|| {
-            gtk_outputs.iter().find(|(output, _, _)| normalized_output_name(output) == normalized_output_name(name))
-                .map(|(_, width, height)| (*width, *height))
-        });
-        let (width, height) = dimensions.unwrap_or_default();
-        outputs.push((name.to_owned(), width, height));
     }
-    if outputs.is_empty() {
-        // A virtual output can coexist with unplugged physical ports. Exclude
-        // physical outputs that GTK has not yet removed from its monitor list.
-        outputs.extend(gtk_outputs.iter().filter(|(name, _, _)| {
-            !disconnected.contains(&normalized_output_name(name))
-        }).cloned());
+    let has_physical_outputs = !outputs.is_empty();
+    for (index, output) in gtk_outputs.iter().enumerate() {
+        let name = match output.connector.as_deref() {
+            // Physical outputs have already been handled by DRM. This also
+            // excludes unplugged outputs waiting to leave the GTK model.
+            Some(name) if physical_names.contains(&normalized_output_name(name)) => continue,
+            Some(name) => name.to_owned(),
+            None if !has_physical_outputs => format!("Display-{}", index + 1),
+            None => continue,
+        };
+        outputs.push((name, output.width, output.height));
     }
     outputs.sort_by(|a, b| a.0.cmp(&b.0));
     outputs
@@ -3957,7 +3973,7 @@ mod display_tests {
     }
 
     #[test]
-    fn virtual_display_inventory_survives_disconnected_drm_ports() {
+    fn display_inventory_combines_virtual_and_connected_physical_outputs() {
         use super::*;
 
         let temp = std::env::temp_dir().join(format!(
@@ -3967,8 +3983,10 @@ mod display_tests {
         let connector = temp.join("card1-HDMI-A-1");
         fs::create_dir_all(&connector).unwrap();
         let virtual_output = ("HEADLESS-1".to_string(), 1280, 720);
-        let physical = ("HDMI-1".to_string(), 1920, 1080);
-        let gtk_outputs = [virtual_output.clone(), physical];
+        let gtk_outputs = [
+            GtkOutput { connector: Some("HEADLESS-1".into()), width: 1280, height: 720 },
+            GtkOutput { connector: Some("HDMI-1".into()), width: 1920, height: 1080 },
+        ];
         fs::write(connector.join("status"), "disconnected").unwrap();
         let virtual_inventory = query_display_inventory(&temp, &gtk_outputs);
 
@@ -3976,8 +3994,8 @@ mod display_tests {
         let connected_inventory = query_display_inventory(&temp, &gtk_outputs);
         fs::remove_dir_all(&temp).unwrap();
 
-        assert_eq!(virtual_inventory, vec![virtual_output]);
-        assert_eq!(connected_inventory, vec![("HDMI-A-1".to_string(), 1920, 1080)]);
+        assert_eq!(virtual_inventory, vec![virtual_output.clone()]);
+        assert_eq!(connected_inventory, vec![virtual_output, ("HDMI-A-1".to_string(), 1920, 1080)]);
     }
 
     #[test]

@@ -1607,8 +1607,16 @@ fn resolve_display_topology(
             (*width, *height) = (gtk_outputs[index].width, gtk_outputs[index].height);
         }
     }
-    for (ordinal, index) in anonymous.into_iter().skip(assigned_count).enumerate() {
-        let name = format!("Display-{}", ordinal + 1);
+    let reserved_names: std::collections::HashSet<_> = outputs.iter()
+        .map(|(name, _, _)| normalized_output_name(name)).collect();
+    let mut ordinal = 1;
+    for index in anonymous.into_iter().skip(assigned_count) {
+        let mut name = format!("Display-{ordinal}");
+        while reserved_names.contains(&name) {
+            ordinal += 1;
+            name = format!("Display-{ordinal}");
+        }
+        ordinal += 1;
         monitor_names[index] = Some(name.clone());
         outputs.push((name, gtk_outputs[index].width, gtk_outputs[index].height));
     }
@@ -4093,6 +4101,18 @@ mod display_tests {
         assert_eq!(connected_topology.outputs, vec![anonymous_output.clone(), physical_output.clone(), virtual_output]);
         assert_eq!(unnamed_topology.outputs, vec![anonymous_output, physical_output]);
         assert_eq!(unnamed_topology.monitor_names, vec![Some("Display-1".into()), Some("HDMI-A-1".into())]);
+    }
+
+    #[test]
+    fn anonymous_display_names_skip_named_connectors() {
+        use super::*;
+
+        let topology = resolve_display_topology(Vec::new(), &std::collections::HashSet::new(), &[
+            GtkOutput { connector: Some("Display-1".into()), width: 800, height: 600 },
+            GtkOutput { connector: None, width: 1280, height: 720 },
+            GtkOutput { connector: None, width: 1920, height: 1080 },
+        ]);
+        assert_eq!(topology.monitor_names, vec![Some("Display-1".into()), Some("Display-2".into()), Some("Display-3".into())]);
     }
 
     #[test]

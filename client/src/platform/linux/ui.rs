@@ -1520,15 +1520,18 @@ fn query_display_inventory(
             outputs.push((name.to_owned(), width, height));
         }
     }
-    let has_physical_outputs = !outputs.is_empty();
+    // With no connector names to distinguish monitors, preserve the legacy
+    // positional mapping when GTK and DRM see the same number of outputs.
+    let use_positional_mapping = outputs.len() == gtk_outputs.len()
+        && gtk_outputs.iter().all(|output| output.connector.is_none());
     for (index, output) in gtk_outputs.iter().enumerate() {
         let name = match output.connector.as_deref() {
             // Physical outputs have already been handled by DRM. This also
             // excludes unplugged outputs waiting to leave the GTK model.
             Some(name) if physical_names.contains(&normalized_output_name(name)) => continue,
             Some(name) => name.to_owned(),
-            None if !has_physical_outputs => format!("Display-{}", index + 1),
-            None => continue,
+            None if use_positional_mapping => continue,
+            None => format!("Display-{}", index + 1),
         };
         outputs.push((name, output.width, output.height));
     }
@@ -3983,9 +3986,11 @@ mod display_tests {
         let connector = temp.join("card1-HDMI-A-1");
         fs::create_dir_all(&connector).unwrap();
         let virtual_output = ("HEADLESS-1".to_string(), 1280, 720);
+        let anonymous_output = ("Display-3".to_string(), 800, 600);
         let gtk_outputs = [
             GtkOutput { connector: Some("HEADLESS-1".into()), width: 1280, height: 720 },
             GtkOutput { connector: Some("HDMI-1".into()), width: 1920, height: 1080 },
+            GtkOutput { connector: None, width: 800, height: 600 },
         ];
         fs::write(connector.join("status"), "disconnected").unwrap();
         let virtual_inventory = query_display_inventory(&temp, &gtk_outputs);
@@ -3994,8 +3999,10 @@ mod display_tests {
         let connected_inventory = query_display_inventory(&temp, &gtk_outputs);
         fs::remove_dir_all(&temp).unwrap();
 
-        assert_eq!(virtual_inventory, vec![virtual_output.clone()]);
-        assert_eq!(connected_inventory, vec![virtual_output, ("HDMI-A-1".to_string(), 1920, 1080)]);
+        assert_eq!(virtual_inventory, vec![anonymous_output.clone(), virtual_output.clone()]);
+        assert_eq!(connected_inventory, vec![
+            anonymous_output, ("HDMI-A-1".to_string(), 1920, 1080), virtual_output,
+        ]);
     }
 
     #[test]

@@ -483,6 +483,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
                 || msg["type"] === "operator-enrollment-response"
                 || msg["type"] === "operator-stations-response"
                 || msg["type"] === "operator-station-revoke-response"
+                || msg["type"] === "identify-displays-response"
               ) {
                 const requestId = typeof msg["request_id"] === "string" ? msg["request_id"] : "";
                 const pending = pendingRequests.get(requestId);

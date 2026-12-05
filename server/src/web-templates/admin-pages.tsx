@@ -1388,7 +1388,24 @@ interface KiosksProps {
   error?: string;
 }
 
+function KioskDisplayIdentification(kiosk: Pick<Kiosk, "id" | "capabilities">) {
+  if (!kiosk.capabilities?.includes("identify-displays-v1")) return undefined;
+  const endpoint = `/admin/kiosks/${encodeURIComponent(kiosk.id)}/identify-displays`;
+  const controlsId = `identify-displays-${kiosk.id}`;
+  const statusId = `${controlsId}-status`;
+  return (
+    <div id={controlsId} hx-sync={`#${controlsId}:queue last`} hx-target={`#${statusId}`}>
+      <div style="display:flex; gap:.5rem; flex-wrap:wrap">
+        <button type="button" class="btn btn-sm" hx-post={`${endpoint}/show`}>Show display identification</button>
+        <button type="button" class="btn btn-sm btn-ghost" hx-post={`${endpoint}/hide`}>Hide display identification</button>
+      </div>
+      <div id={statusId} role="status" class="form-hint"></div>
+    </div>
+  );
+}
+
 export function KiosksPage(props: KiosksProps) {
+  const hasIdentification = props.kiosks.some((kiosk) => kiosk.capabilities?.includes("identify-displays-v1"));
   return (
     <Layout title="Kiosks" user={props.user} activeNav="kiosks" flash={props.error ? { type: "error", message: props.error } : undefined}>
       <div class="two-col">
@@ -1404,6 +1421,7 @@ export function KiosksPage(props: KiosksProps) {
                   <th>Hardware</th>
                   <th>Last Seen</th>
                   <th>Status</th>
+                  {hasIdentification && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -1421,6 +1439,7 @@ export function KiosksPage(props: KiosksProps) {
                           : <span class="badge badge-gray">Disabled</span>
                         }
                       </td>
+                      {hasIdentification && <td>{KioskDisplayIdentification(k)}</td>}
                     </tr>
                   ))
                 )}
@@ -2527,6 +2546,7 @@ export function KioskDisplaysFragment(rows: NonNullable<KioskEditProps["displayL
 
 export function KioskEditPage(props: KioskEditProps) {
   const k = props.kiosk;
+  const displayIdentification = KioskDisplayIdentification(k);
   const localLayouts = [...new Map((props.displayLayouts ?? [])
     .filter(({ display }) => display.is_enabled)
     .flatMap(({ layouts }) => layouts)
@@ -2560,6 +2580,9 @@ export function KioskEditPage(props: KioskEditProps) {
             <button type="submit" class="btn btn-primary">Save</button>
             <a href="/admin/kiosks" class="btn btn-ghost" style="margin-left:0.5rem">Back</a>
           </form>
+          {displayIdentification && (
+            <div style="margin-top:1rem">{displayIdentification}</div>
+          )}
           <div style="margin-top:1rem; color:#666; font-size:0.85rem">
             <div>Hardware: {k.hardware_model ?? "—"}</div>
             <div>Paired: {k.paired_at ? <LocalTime value={k.paired_at} /> : "—"}</div>

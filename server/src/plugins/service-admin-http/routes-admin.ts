@@ -2498,14 +2498,18 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
 
   // ---- Kiosk edit/delete/labels ---------------------------------------------
 
-  const kioskDisplayLayouts = async (kiosk: { id: string; display_id: string | null }) => {
+  const kioskDisplays = async (kiosk: { id: string; display_id: string | null }) => {
     const displays = await deps.repo.listDisplaysForKiosk(kiosk.id);
     if (!displays.length && kiosk.display_id) {
       const legacyDisplay = await deps.repo.getDisplayById(kiosk.display_id);
       if (legacyDisplay) displays.push(legacyDisplay);
     }
+    return displays;
+  };
+
+  const kioskDisplayLayouts = async (kiosk: { id: string; display_id: string | null }) => {
     const rows = [];
-    for (const display of displays) {
+    for (const display of await kioskDisplays(kiosk)) {
       const layouts = display.is_enabled ? await deps.repo.listLayoutsForDisplay(display.id) : [];
       rows.push({ display, layouts });
     }
@@ -2516,6 +2520,38 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const kiosk = await deps.repo.getKioskById(getRouterParam(event, "id") ?? "");
     if (!kiosk) return new Response(null, { status: 404 });
     return htmlFragment(KioskDisplaysFragment(await kioskDisplayLayouts(kiosk)));
+  });
+
+  app.post("/admin/kiosks/:id/identify-displays/:action", async (event) => {
+    const kiosk = await deps.repo.getKioskById(getRouterParam(event, "id") ?? "");
+    if (!kiosk) return new Response(null, { status: 404 });
+    const action = getRouterParam(event, "action");
+    if (action !== "show" && action !== "hide") return new Response(null, { status: 400 });
+    if (!kiosk.capabilities?.includes("identify-displays-v1")) {
+      return htmlFragment("Update this kiosk to use display identification.");
+    }
+
+    const command = action === "show" ? {
+      action,
+      kiosk_name: kiosk.name,
+      displays: (await kioskDisplays(kiosk)).map((display) => ({
+        name: display.name,
+        native_name: display.native_name,
+        index: display.index,
+      })),
+    } : { action };
+    try {
+      const result = await getCoordinator().requestKiosk<{ visible_displays: number }>(
+        kiosk.id, { type: "identify-displays", command }, 5_000,
+      );
+      if (action === "hide") return htmlFragment("Display identification hidden.");
+      const count = result.visible_displays;
+      if (!Number.isSafeInteger(count) || count < 0) return htmlFragment("The kiosk did not confirm display identification.");
+      if (count === 0) return htmlFragment("No connected displays detected. Identification expires in 5 minutes.");
+      return htmlFragment(`Started identification on ${count} ${count === 1 ? "display" : "displays"}. Hides automatically after 5 minutes.`);
+    } catch {
+      return htmlFragment("The kiosk did not respond. Check its connection and try again.");
+    }
   });
 
   app.get("/admin/kiosks/:id", async (event) => {

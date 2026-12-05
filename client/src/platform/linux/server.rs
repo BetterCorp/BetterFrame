@@ -617,7 +617,7 @@ pub fn initiate_pairing(server: &str) -> Result<PairInitiateResponse, String> {
             "proposed_name": hostname,
             "hardware_model": hw_model,
             "firmware_target": crate::firmware::FIRMWARE_TARGET,
-            "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1"],
+            "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1", "identify-displays-v1"],
             "managed_image": std::path::Path::new("/etc/betterframe/managed-image").is_file(),
             "secure_claim": true
         }))
@@ -996,7 +996,7 @@ pub fn heartbeat(
     let network_interfaces = read_network_interfaces();
     let managed_report = MANAGED_CONFIG_REPORT.lock().ok().and_then(|g| g.clone());
     let mut payload = serde_json::json!({
-        "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1"],
+        "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1", "identify-displays-v1"],
         "trusted_ca_status": match load_trusted_cas() {
             Ok(cas) => crate::linux_trusted_cas::sync(&cas),
             Err(error) => crate::trusted_cas::load_error(error),

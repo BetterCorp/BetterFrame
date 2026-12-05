@@ -10,6 +10,7 @@ use tracing::{info, warn};
 
 use crate::ServerMsg;
 use crate::remote_debug;
+use crate::ui::{IdentifyDisplaysCommand, WorkerMsg};
 
 #[derive(Deserialize)]
 struct OnvifSoapRequest {
@@ -52,6 +53,12 @@ struct IoBoxControlRequest {
     params: serde_json::Value,
 }
 
+#[derive(Deserialize)]
+struct IdentifyDisplaysRequest {
+    request_id: String,
+    command: IdentifyDisplaysCommand,
+}
+
 static CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn connected() -> bool { CONNECTED.load(std::sync::atomic::Ordering::Relaxed) }
 struct ConnectionGuard;
@@ -61,7 +68,7 @@ impl Drop for ConnectionGuard {
 
 /// Run the WebSocket client in a tokio runtime. Blocks the calling thread.
 /// Reconnects on disconnect with exponential backoff.
-pub fn run(server_url: &str, kiosk_key: &str, tx: Sender<ServerMsg>) {
+pub fn run(server_url: &str, kiosk_key: &str, tx: Sender<ServerMsg>, ui_tx: Sender<WorkerMsg>) {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -134,6 +141,7 @@ pub fn run(server_url: &str, kiosk_key: &str, tx: Sender<ServerMsg>) {
                                             &text,
                                             &mut writer,
                                             &tx,
+                                            &ui_tx,
                                             &outbound_tx,
                                             &journal_stream,
                                             &terminal_session,
@@ -199,16 +207,38 @@ async fn handle_message(
     text: &str,
     writer: &mut WsWriter,
     tx: &Sender<ServerMsg>,
+    ui_tx: &Sender<WorkerMsg>,
     outbound_tx: &tokio::sync::mpsc::UnboundedSender<String>,
     journal_stream: &Arc<Mutex<Option<remote_debug::JournalStream>>>,
     terminal_session: &Arc<Mutex<Option<remote_debug::TerminalSession>>>,
     pending_code: &Arc<Mutex<Option<String>>>,
 ) {
-    if serde_json::from_str::<serde_json::Value>(text).is_err() {
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else {
         warn!("ws: ignored invalid JSON message");
         return;
-    }
-    if text.contains("\"type\":\"ping\"") {
+    };
+    if message.get("type").and_then(serde_json::Value::as_str) == Some("identify-displays") {
+        let Ok(request) = serde_json::from_value::<IdentifyDisplaysRequest>(message) else {
+            warn!("ws: invalid identify-displays request");
+            return;
+        };
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if ui_tx.send(WorkerMsg::IdentifyDisplays(request.command, reply)).is_ok()
+            && let Ok(Ok(visible_displays)) = tokio::time::timeout(Duration::from_secs(3), result).await
+        {
+            ws_send(writer, serde_json::json!({
+                "type": "identify-displays-response",
+                "request_id": request.request_id,
+                "visible_displays": visible_displays,
+            })).await;
+        } else {
+            ws_send(writer, serde_json::json!({
+                "type": "identify-displays-response",
+                "request_id": request.request_id,
+                "error": "kiosk UI unavailable",
+            })).await;
+        }
+    } else if text.contains("\"type\":\"ping\"") {
         let _ = tokio::time::timeout(
             Duration::from_secs(10),
             writer.send(Message::Text(r#"{"type":"pong"}"#.to_string())),

@@ -1,3 +1,5 @@
+#[path = "identify_displays.rs"]
+mod identify_displays;
 #[path = "smart_url.rs"]
 mod smart_url;
 #[path = "web_actions.rs"]
@@ -83,6 +85,7 @@ struct FocusOverride {
 }
 
 pub use crate::core::commands::OperatorFocusRequest;
+pub use identify_displays::IdentifyDisplaysCommand;
 
 #[derive(Clone)]
 struct WebCellPos {
@@ -229,6 +232,7 @@ fn activate(app: &Application) {
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    identify_displays::install_style(&WidgetExt::display(&pairing_window));
 
     hide_cursor_on(&pairing_window);
     show_logo(&pairing_window);
@@ -453,12 +457,13 @@ fn activate(app: &Application) {
         let server_ws = server.clone();
         let key_ws = key.clone();
         let (ws_tx, ws_rx) = mpsc::channel::<ServerMsg>();
+        let identify_tx = tx.clone();
         let tx_for_reload = tx.clone();
         let server_for_reload = server.clone();
         let key_for_reload = key.clone();
 
         std::thread::spawn(move || {
-            ws_client::run(&server_ws, &key_ws, ws_tx);
+            ws_client::run(&server_ws, &key_ws, ws_tx, identify_tx);
         });
 
         // Disabled keys cannot reconnect to WS, but still receive empty bundles
@@ -676,6 +681,12 @@ fn activate(app: &Application) {
                 }
                 WorkerMsg::LocalApi(request) => local_api_command(request),
                 WorkerMsg::WebAction(request) => invoke_web_action(request),
+                WorkerMsg::IdentifyDisplays(command, reply) => {
+                    if !reply.is_closed() {
+                        let count = identify_displays::set(&app_clone, &pairing_window_clone, command);
+                        let _ = reply.send(count);
+                    }
+                }
                 WorkerMsg::StartupStatus(action) => {
                     show_startup_status(&pairing_window_clone, &action)
                 }
@@ -721,6 +732,7 @@ fn activate(app: &Application) {
                 WorkerMsg::UpdateProgress(progress) => show_update_banner(progress),
             }
         }
+        identify_displays::expire(Instant::now());
         local_api_publish(false);
         gtk::glib::ControlFlow::Continue
     });
@@ -730,6 +742,7 @@ pub enum WorkerMsg {
     ReconcileDisplays,
     LocalApi(crate::local_server::api::UiCommand),
     WebAction(crate::core::commands::WebActionRequest),
+    IdentifyDisplays(IdentifyDisplaysCommand, tokio::sync::oneshot::Sender<usize>),
     StartupStatus(String),
     ReadyStartupStatus(String),
     ShowPairingCode(String),
@@ -764,6 +777,7 @@ fn output_name_for_display(display_id: &str) -> Option<String> {
 }
 
 fn standby_display(display_id: Option<&str>) {
+    identify_displays::hide();
     DISPLAYS.with(|ds| {
         for (id, st) in ds.borrow_mut().iter_mut() {
             if display_id.is_none_or(|wanted| wanted == id) {
@@ -782,12 +796,13 @@ fn standby_display(display_id: Option<&str>) {
 /// Replace the whole layout, including webviews and labels. The tick callback is
 /// owned by this widget and stops when the sleep screen is detached on wake.
 fn build_sleep_screen(display_id: &str) -> gtk::Widget {
+    let overlay = gtk::Overlay::new();
+    overlay.add_css_class("bf-sleep-screen");
+    add_css(&overlay, ".bf-sleep-screen { background-color: #000; }");
     let surface = gtk::Fixed::new();
     surface.set_hexpand(true);
     surface.set_vexpand(true);
     surface.set_overflow(gtk::Overflow::Hidden);
-    surface.add_css_class("bf-sleep-screen");
-    add_css(&surface, ".bf-sleep-screen { background-color: #000; }");
     let logo = logo_picture(BETTERFRAME_LOGO_PNG, 240, 59, "sleep-logo");
     logo.set_opacity(0.07);
     surface.put(&logo, 0.0, 0.0);
@@ -819,10 +834,12 @@ fn build_sleep_screen(display_id: &str) -> gtk::Widget {
     let id = display_id.to_owned();
     click.connect_pressed(move |_, _, _, _| wake_display(Some(&id)));
     surface.add_controller(click);
-    surface.upcast()
+    overlay.set_child(Some(&surface));
+    overlay.upcast()
 }
 
 fn wake_display(display_id: Option<&str>) {
+    identify_displays::hide();
     if let Some(display_id) = display_id {
         if let Some(output_name) = output_name_for_display(display_id) {
             cec::wake_output(&output_name);
@@ -883,6 +900,7 @@ fn mark_activity(display_id: &str) {
         false
     });
     if awakened {
+        identify_displays::hide();
         if let Some(output_name) = output_name_for_display(display_id) {
             cec::wake_output(&output_name);
         }
@@ -1398,7 +1416,7 @@ fn install_idle_watchdog() {
                 if st.is_asleep || terminal_prompt_on_display(display_id) {
                     continue;
                 }
-                let sleep_to = d.sleep_timeout_seconds;
+                let sleep_to = if identify_displays::is_active() { 0 } else { d.sleep_timeout_seconds };
                 let elapsed = st.last_activity.elapsed();
                 let default_id = d.default_layout_id.clone();
                 let current_layout = st
@@ -1879,6 +1897,7 @@ fn render_bundle(
     cache_gtk_outputs(&WidgetExt::display(pairing_window).monitors());
     let topology = query_display_topology();
     render_bundle_with_monitors(app, pairing_window, bundle, server_url, kiosk_key, Some(&topology));
+    identify_displays::refresh(app, pairing_window, &topology);
 }
 
 fn render_bundle_with_monitors(
@@ -2059,6 +2078,9 @@ fn render_bundle_with_monitors(
                     ) {
                         let asleep =
                             DISPLAYS.with(|ds| ds.borrow().get(&id).is_some_and(|st| st.is_asleep));
+                        if identify_displays::is_active() {
+                            return gtk::glib::Propagation::Stop;
+                        }
                         if asleep {
                             wake_display(Some(&id));
                             return gtk::glib::Propagation::Stop;
@@ -4185,6 +4207,10 @@ mod display_tests {
         }
         assert!(reconciled, "monitor property changes must schedule reconciliation");
 
+        bundle.displays.pop();
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
+        identify_displays::test_identification_on_two_outputs(&app, &pairing, &monitors, &names[0]);
+
         bundle.displays.clear();
         render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", Some(&topology));
         pairing.close();
@@ -4416,9 +4442,10 @@ mod display_tests {
             let screen = ds["one"].window.child().unwrap();
             assert!(screen.has_css_class("bf-sleep-screen"));
             assert!(ds["one"].content_overlay.parent().is_none());
-            let logo = screen.first_child().unwrap();
+            let fixed = screen.downcast::<gtk::Overlay>().unwrap().child()
+                .unwrap().downcast::<gtk::Fixed>().unwrap();
+            let logo = fixed.first_child().unwrap();
             assert!(logo.opacity() > 0.0 && logo.opacity() < 0.1);
-            let fixed = screen.downcast::<gtk::Fixed>().unwrap();
             let (x, y) = fixed.child_position(&logo);
             assert!(
                 x > 0.0 && y > 0.0,

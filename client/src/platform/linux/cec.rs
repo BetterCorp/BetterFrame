@@ -75,7 +75,7 @@ fn run_cec(args: &[&str]) -> bool {
 
 /// Sway can power down a connector while keeping its logical output and
 /// workspace. Disabling the output would move its fullscreen window.
-fn sway_output_power(output: &str, on: bool) -> Option<bool> {
+pub(super) fn sway_output_power(output: &str, on: bool) -> Option<bool> {
     std::env::var_os("SWAYSOCK")?;
     let state = if on { "on" } else { "off" };
     match Command::new("swaymsg").args(["-q", "--", "output", output, "dpms", state]).status() {
@@ -85,6 +85,32 @@ fn sway_output_power(output: &str, on: bool) -> Option<bool> {
             Some(false)
         }
     }
+}
+
+pub(super) fn sway_sleeping_outputs() -> Vec<String> {
+    if std::env::var_os("SWAYSOCK").is_none() {
+        return Vec::new();
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Output {
+        name: String,
+        active: bool,
+        power: Option<bool>,
+        dpms: Option<bool>,
+    }
+
+    let Ok(result) = Command::new("swaymsg").args(["-r", "-t", "get_outputs"]).output() else {
+        return Vec::new();
+    };
+    if !result.status.success() {
+        return Vec::new();
+    }
+    let outputs = serde_json::from_slice::<Vec<Output>>(&result.stdout).unwrap_or_default();
+    outputs.into_iter()
+        .filter(|output| output.active && output.power.or(output.dpms) == Some(false))
+        .map(|output| output.name)
+        .collect()
 }
 
 /// Turn off all outputs via wlr-randr (Wayland compositors: labwc, wayfire, sway).

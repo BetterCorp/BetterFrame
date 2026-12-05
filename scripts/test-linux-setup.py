@@ -270,9 +270,15 @@ def CDLL(name):
             result = self.shell(f'DISTRO_ID={distro}; DISTRO_LIKE="{like}"; select_packages; echo "$PACKAGE_MANAGER ${{PACKAGES[*]}}"')
             self.assertIn(manager, result.stdout)
             self.assertIn(package, result.stdout)
-            self.assertNotIn('cage', result.stdout)
-        self.assertIn('cage', self.shell('DISTRO_ID=ubuntu; DISTRO_LIKE=debian; MODE=dedicated; select_packages; echo "${PACKAGES[*]}"').stdout)
+            self.assertNotIn('sway', result.stdout)
+        self.assertIn('sway', self.shell('DISTRO_ID=ubuntu; DISTRO_LIKE=debian; MODE=dedicated; select_packages; echo "${PACKAGES[*]}"').stdout)
         self.assertNotEqual(self.shell('DISTRO_ID=arch; DISTRO_LIKE=; select_packages', check=False).returncode, 0)
+
+    def test_dedicated_sway_config_matches_managed_image(self):
+        config = Path(__file__).resolve().parents[1] / 'deploy/sway/betterframe.conf'
+        self.assertEqual(self.shell('write_sway_config').stdout, config.read_text())
+        self.assertIn('/usr/bin/sway --unsupported-gpu --config /etc/sway/betterframe.conf',
+                      self.shell('MODE=dedicated; write_repair_override').stdout)
 
     def test_webkit_apparmor_survives_temporarily_disabled_restrictions(self):
         installed_binary = self.shell('printf "%s" "$BIN"').stdout

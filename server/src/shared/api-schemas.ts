@@ -64,7 +64,7 @@ export const HeartbeatBody = av.object(
     firmware_target: av.string().maxLength(128).default(""),
     os_version: av.string().maxLength(64).default(""),
     os_update_compatibility: av.string().maxLength(128).default(""),
-    displays: av.array(HeartbeatDisplay).default([]),
+    displays: av.optional(av.array(HeartbeatDisplay)),
     cpu_temp_c: av.optional(av.nullable(av.number().min(-40).max(150))),
     cpu_load_percent: av.optional(av.nullable(av.number().min(0).max(100))),
     gpu_load_percent: av.optional(av.nullable(av.number().min(0).max(100))),

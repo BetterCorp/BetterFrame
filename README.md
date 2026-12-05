@@ -133,7 +133,7 @@ existing graphical desktop. It does not configure automatic login. The service
 restarts the app after a successful update or a process failure.
 
 **Dedicated mode is optional.** Select it at the prompt to replace graphical
-login with a fullscreen Cage kiosk. If a desktop is active, this takes effect on
+login with a fullscreen Sway kiosk. If a desktop is active, this takes effect on
 the next boot; reruns on a dedicated kiosk restart the app immediately. Setup does not reboot the
 machine or disable SSH. This remains a standalone app installation; it does not
 convert the existing OS into a managed BF image.
@@ -335,7 +335,7 @@ commands. Each tenant has an isolated runtime. Public HTTP-in endpoints use
 | --- | --- |
 | Server does not start | `docker compose ps` and `docker compose logs --tail=100 server postgres`; check `.env` and database health |
 | Desktop app does not start | Log into the configured graphical account; inspect `journalctl --user -u betterframe.service -n 100` |
-| Dedicated kiosk does not start | Inspect `sudo journalctl -u betterframe-kiosk.service -n 100` and Cage/display errors |
+| Dedicated kiosk does not start | Inspect `sudo journalctl -u betterframe-kiosk.service -n 100` and Sway/display errors |
 | Manual install cannot update | Rerun `setup.sh --binary …`; check the stable executable path, writable parent directory, and state ownership |
 | Installer rejects a release | Check target architecture and missing library/ABI errors; use a compatible release/OS |
 | App version is missing from the server | Check release import job results and the server's vendor public PEM, including line breaks |

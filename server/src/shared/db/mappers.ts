@@ -137,6 +137,7 @@ export function rowToSetupState(r: Row): SetupState {
 export function rowToDisplay(r: Row): Display {
   return {
     native_name: sn(r["native_name"]),
+    is_available: r["is_available"] == null ? null : b(r["is_available"]),
     id: s(r["id"]),
     name: s(r["name"]),
     index: n(r["index"]),

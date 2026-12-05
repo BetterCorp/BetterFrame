@@ -43,7 +43,7 @@ Install, update, or repair the BetterFrame Linux app (systemd required).
   sudo ./setup.sh [options]
   --user USER       Desktop/runtime user (defaults to sudo caller)
   --mode desktop    Start on graphical login (default)
-  --mode dedicated  Replace graphical login with a Cage fullscreen kiosk
+  --mode dedicated  Replace graphical login with a Sway fullscreen kiosk
   --channel CHANNEL stable (default), beta, or dev; remembered for reruns
   --media-gateway off    Legacy compatibility; native SimpleVMS supplies media
   --version VERSION Download a signed GitHub release (e.g. 1.0.14 or latest)
@@ -147,7 +147,7 @@ select_packages() {
             ;;
         *) fail "Unsupported distribution: $DISTRO_ID (requires Ubuntu/Debian or Fedora-family packages)";;
     esac
-    if [[ $MODE == dedicated ]]; then PACKAGES+=(cage); fi
+    if [[ $MODE == dedicated ]]; then PACKAGES+=(sway); fi
 }
 select_target() {
     case "$1" in
@@ -571,7 +571,7 @@ EOF
     if [[ $MODE == desktop ]]; then
         printf 'ExecStart=/usr/bin/env BF_KIOSK_BINARY=%s BF_ENABLE_APP_OTA=1 BF_ENABLE_OS_OTA=0 %s\n' "$BIN" "$BIN"
     else
-        printf 'ExecStart=/usr/bin/env BF_KIOSK_BINARY=%s BF_ENABLE_APP_OTA=1 BF_ENABLE_OS_OTA=0 /usr/bin/cage -s -- %s\n' "$BIN" "$BIN"
+        printf 'ExecStart=/usr/bin/env BF_KIOSK_BINARY=%s BF_ENABLE_APP_OTA=1 BF_ENABLE_OS_OTA=0 /usr/bin/sway --unsupported-gpu --config /etc/sway/betterframe.conf\n' "$BIN"
     fi
     cat <<'EOF'
 ExecStartPre=
@@ -623,6 +623,15 @@ configure_webkit_apparmor() {
     apparmor_parser -r /etc/apparmor.d/betterframe || fail 'Could not load BetterFrame AppArmor profile; existing app was not replaced'
     printf 'AppArmor profile loaded for the BetterFrame WebKit sandbox.\n'
 }
+write_sway_config() {
+    cat <<'EOF'
+default_border none
+default_floating_border none
+focus_follows_mouse no
+xwayland disable
+exec /bin/sh -c '"$BF_KIOSK_BINARY"; /usr/bin/swaymsg exit'
+EOF
+}
 write_dedicated_unit() {
     cat <<EOF
 [Unit]
@@ -648,7 +657,7 @@ Environment=BF_KIOSK_BINARY=$BIN
 Environment=BF_ENABLE_APP_OTA=1
 Environment=BF_ENABLE_OS_OTA=0
 ExecStartPre=/usr/local/libexec/betterframe-rollback
-ExecStart=/usr/bin/cage -s -- $BIN
+ExecStart=/usr/bin/sway --unsupported-gpu --config /etc/sway/betterframe.conf
 Restart=always
 RestartSec=3
 TimeoutStopSec=15
@@ -1101,6 +1110,9 @@ EOF
     else
         runtime_backup "$autostart_dir/betterframe.desktop"
         runtime_command rm -f -- "$autostart_dir/betterframe.desktop"
+        [[ ! -L /etc/sway ]] || fail 'Refusing symlink Sway configuration directory'
+        install -d -o root -g root -m 755 /etc/sway
+        write_sway_config | reconcile_file /etc/sway/betterframe.conf 644 root root
         write_dedicated_unit | reconcile_file /etc/systemd/system/betterframe-kiosk.service 644 root root
         [[ ! -L /etc/systemd/system/betterframe-kiosk.service.d ]] || fail 'Refusing symlink service override directory'
         install -d -o root -g root -m 755 /etc/systemd/system/betterframe-kiosk.service.d

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { H3 } from "h3";
+import { registerAdminRoutes } from "../src/plugins/service-admin-http/routes-admin.js";
+import { registerViewerDeviceAuth } from "../src/shared/display-session.js";
 import { generateBundle } from "../src/shared/bundle.js";
 import { fixture } from "./smart-url.test.js";
-import { findReportedDisplayMatch } from "../src/plugins/service-api-http/index.js";
+import { findReportedDisplayMatch, registerKioskRoutes } from "../src/plugins/service-api-http/index.js";
 
 test("hardware identity preserves disabled settings when monitor positions change",()=>{
   const displays=[{id:"disabled",name:"Office",native_name:"DP-1",index:0,is_enabled:false},
@@ -21,6 +24,78 @@ test("bundle hardware identity survives editable titles and changes version on t
   assert.equal(first.displays[0]!.physical_index,1);
   display.native_name="DP-3";
   assert.notEqual((await make())!.version,first.version);
+});
+
+test("inventory updates availability and keeps layout controls tied to the enabled setting", async () => {
+  const { repo: base, secrets } = fixture();
+  const kiosk = { id: "kiosk", name: "Kiosk", enabled: true, capabilities: ["linux"] };
+  const attached = {
+    id: "attached", name: "Wall", native_name: "HDMI-A-1", index: 0,
+    width_px: 1920, height_px: 1080, is_enabled: false, is_available: null as boolean | null,
+    actual_power_state: "unknown", actual_power_state_at: null as string | null, kiosk_id: kiosk.id,
+  };
+  const spare = { ...attached, id: "spare", name: "Spare", native_name: "DP-2", index: 1, is_enabled: true };
+  const displays = new Map([[attached.id, attached], [spare.id, spare]]);
+  const repo = {
+    ...base,
+    getKioskById: async (id: string) => id === kiosk.id ? kiosk : null,
+    getDisplayById: async (id: string) => displays.get(id),
+    listDisplaysForKiosk: async () => [...displays.values()],
+    listLayoutsForDisplay: async (id: string) => id === attached.id ? [{ id: "layout", name: "Wall layout" }] : [],
+    touchKiosk: async () => {},
+    getSetupExtra: async () => null,
+    updateDisplay: async (id: string, patch: object) => Object.assign(displays.get(id)!, patch),
+    deleteDisplayIfUnused: async (id: string) => id === spare.id && displays.delete(id),
+  };
+  const auth = { verifyKioskKey: async () => ({ id: kiosk.id, schema_name: "public", tenant_slug: "default" }) };
+  const app = new H3();
+  registerViewerDeviceAuth(app, repo as never, auth as never, secrets as never);
+  registerKioskRoutes(app, repo as never, auth as never, secrets as never,
+    {} as never, {} as never, {} as never, { publishTelemetry() {} } as never, "");
+  registerAdminRoutes(app, { repo } as never);
+  const fragment = async () => {
+    const response = await app.request("https://bf.test/admin/kiosks/kiosk/displays/fragment");
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const report = async (names?: string[]) => {
+    const response = await app.request("https://bf.test/api/kiosk/heartbeat", {
+      method: "POST",
+      headers: { authorization: "Bearer device-key", "content-type": "application/json" },
+      body: JSON.stringify({ displays: names?.map((name) => ({ name, width_px: 1920, height_px: 1080, power_state: "standby" })) }),
+    });
+    assert.equal(response.status, 200);
+  };
+
+  await report();
+  assert.equal(attached.is_available, null);
+  assert.ok(displays.has(spare.id), "an omitted snapshot cannot delete inventory");
+  await report([attached.native_name, spare.native_name]);
+  assert.equal(attached.is_available, true, "standby and disabled monitors can still be connected");
+  assert.match(await fragment(), /Connected/);
+  assert.match(await fragment(), /Disabled/);
+  assert.doesNotMatch(await fragment(), /\/admin\/displays\/attached\/layout/);
+
+  await report([]);
+  assert.equal(attached.is_available, false);
+  assert.equal(attached.actual_power_state, "unknown");
+  assert.ok(!displays.has(spare.id), "unused missing displays are removed");
+  assert.match(await fragment(), /Disconnected/);
+
+  // A kiosk-wide wake can update stored power after the unplug was reported.
+  attached.actual_power_state = "awake";
+  attached.actual_power_state_at = new Date().toISOString();
+  await report([]);
+  assert.equal(attached.actual_power_state, "unknown");
+  assert.equal(attached.actual_power_state_at, null);
+
+  await report([attached.native_name]);
+  assert.equal(displays.get(attached.id), attached);
+  assert.equal(attached.is_available, true);
+  assert.equal(attached.is_enabled, false);
+  assert.doesNotMatch(await fragment(), /\/admin\/displays\/attached\/layout/);
+  attached.is_enabled = true;
+  assert.match(await fragment(), /\/admin\/displays\/attached\/layout/);
 });
 
 const pgUrl=process.env["BF_TEST_PG_URL"];

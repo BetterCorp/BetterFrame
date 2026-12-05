@@ -27,11 +27,16 @@ systemd and a regular user account with a home directory.
 Desktop mode is the default: BetterFrame starts on graphical login and systemd
 restarts it after a crash or app update. Automatic retries continue with a short
 delay between attempts, without rebooting the OS. It does not enable automatic OS login. Dedicated
-mode replaces graphical login with a fullscreen Cage session;
+mode replaces graphical login with a fullscreen Sway session;
 select it explicitly at the prompt or with `--mode dedicated`. The installer
 never reboots the machine or disables SSH. An existing dedicated kiosk restarts
 immediately; if a display manager is active, setup preserves it and schedules
 dedicated startup for the next boot.
+
+Dedicated kiosks installed by an older `setup.sh` can rerun the current installer
+to switch the host service from Cage to Sway. Managed images receive the compositor
+with the OS update. Changing the application binary alone leaves the host compositor
+in place.
 
 ## Repeatable repair and update
 

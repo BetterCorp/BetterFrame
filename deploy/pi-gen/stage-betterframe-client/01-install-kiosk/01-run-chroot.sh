@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the pi-gen chroot. Installs the BetterFrame kiosk binary +
-# systemd unit + cage PAM + plymouth theme. Mirrors setup-pi-kiosk.sh but
+# systemd unit + kiosk PAM + plymouth theme. Mirrors setup-pi-kiosk.sh but
 # baked into the image so first boot is fully provisioned.
 set -euo pipefail
 
@@ -53,7 +53,8 @@ install -m 644 /tmp/bf-files/flush-storage.conf /etc/systemd/system/systemd-jour
 systemctl enable var-log-journal.mount betterframe-log-upload.service
 
 install -d -m 755 /etc/betterframe
-install -m 644 /tmp/bf-files/cage.pam                  /etc/pam.d/cage
+install -m 644 /tmp/bf-files/betterframe-kiosk.pam /etc/pam.d/betterframe-kiosk
+install -D -m 644 /tmp/bf-files/betterframe-sway.conf /etc/sway/betterframe.conf
 install -m 755 /tmp/bf-files/betterframe-firmware-rollback.sh \
   /usr/local/sbin/betterframe-firmware-rollback.sh
 install -m 644 /tmp/bf-files/betterframe-rauc-mark-good.service \
@@ -153,7 +154,7 @@ install -m 644 /tmp/bf-files/logo.png             /usr/share/plymouth/themes/bet
 plymouth-set-default-theme betterframe || true
 
 # --- Invisible cursor theme ---
-# cage/wlroots renders a stale cursor even when input devices are blocked.
+# wlroots renders a stale cursor even when input devices are blocked.
 # XCURSOR_SIZE=1 doesn't reliably hide it on Pi 5 GPU. A transparent
 # cursor theme is the nuclear fix — every cursor shape is a 1x1 transparent
 # pixel so there's literally nothing to render.
@@ -189,7 +190,7 @@ for name in ['default','left_ptr','arrow','watch','hand2','text','xterm',
 # Set as system default cursor theme
 update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
   /usr/share/icons/betterframe-empty/cursor.theme 100 2>/dev/null || true
-# Per-user cursor config for bfkiosk (cage reads user's icon theme)
+# Per-user cursor config for bfkiosk
 install -d -o bfkiosk -g bfkiosk -m 755 /home/bfkiosk/.icons/default
 cat > /home/bfkiosk/.icons/default/index.theme <<'CURSOR'
 [Icon Theme]
@@ -281,13 +282,13 @@ printf 'BetterFrame Kiosk\n\n' > /etc/issue
 rm -f /etc/update-motd.d/* 2>/dev/null || true
 
 # Remove desktop packages that could show setup wizards. Be specific —
-# wildcard 'lx*' kills libwlroots which removes cage (our compositor).
+# wildcard 'lx*' can remove libwlroots, which Sway depends on.
 apt-get -y purge piwiz userconf-pi rpi-first-boot-wizard pi-greeter \
   rpd-plym-splash lightdm gdm3 sddm desktop-base \
   raspberrypi-ui-mods lxde lxde-core lxpanel lxsession lxterminal \
   labwc wayfire 2>/dev/null || true
-# Mark cage as manually installed so autoremove won't touch it.
-apt-mark manual cage 2>/dev/null || true
+# Mark Sway as manually installed before autoremove.
+apt-mark manual sway 2>/dev/null || true
 apt-get -y autoremove 2>/dev/null || true
 
 # Force multi-user via kernel cmdline (overrides any default target)

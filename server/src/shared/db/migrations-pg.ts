@@ -1148,5 +1148,6 @@ export const TENANT_MIGRATIONS: readonly string[] = [
 
   // Device connector identity is independent of user-editable display titles.
   `ALTER TABLE displays ADD COLUMN IF NOT EXISTS native_name TEXT`,
+  `ALTER TABLE displays ADD COLUMN IF NOT EXISTS is_available BOOLEAN`,
 
 ];

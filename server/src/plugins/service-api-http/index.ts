@@ -1095,7 +1095,7 @@ export function registerKioskRoutes(
     const profile = (event.context as any).kioskProfile;
     const viewer = isAndroidViewer(profile);
     const orderedPower = viewer && (body.capabilities?.includes("android-standby-v1") || profile?.capabilities?.includes("android-standby-v1"));
-    if (viewer && body.displays.length > 1) throw createError({ statusCode: 400, statusMessage: "Android viewer supports one display" });
+    if (viewer && (body.displays?.length ?? 0) > 1) throw createError({ statusCode: 400, statusMessage: "Android viewer supports one display" });
     if (!viewer && body.capabilities) await repo.updateKiosk(kiosk.id, { capabilities: [...new Set(body.capabilities)] } as any);
     if (viewer && body.capabilities) {
       // The restrictive identity cannot be removed by a later heartbeat.
@@ -1202,22 +1202,24 @@ export function registerKioskRoutes(
 
     // Sync displays reported by the kiosk
     let displayBundleChanged = false;
-    if (Array.isArray(body.displays)) {
+    const reportedDisplays = body.displays;
+    if (reportedDisplays) {
       const displaySpan = event.context.obs?.startSpan("heartbeat-display-sync", {
         "kiosk.id": String(kiosk.id),
-        "display.reported_count": body.displays.length,
+        "display.reported_count": reportedDisplays.length,
       });
       let currentDisplay = "";
       let currentIndex = -1;
       let createdCount = 0;
       let updatedCount = 0;
       let removedCount = 0;
+      let disconnectedCount = 0;
       try {
       await withPowerStateLock(kiosk.id, async () => {
       const enforcePowerOrder = orderedPower || (viewer && hasPowerSession(kiosk.id));
       const existing = await repo.listDisplaysForKiosk(kiosk.id);
       const seenDisplayIds = new Set<string>();
-      for (const [position, reported] of body.displays.entries()) {
+      for (const [position, reported] of reportedDisplays.entries()) {
         const reportedIndex = Number.isInteger(reported.index) && reported.index! >= 0
           ? reported.index!
           : position;
@@ -1238,7 +1240,8 @@ export function registerKioskRoutes(
               ? "unknown"
               : null;
           if (
-            match.name !== nextName
+            match.is_available !== true
+            || match.name !== nextName
             || match.native_name !== reported.name
             || match.index !== reportedIndex
             || match.width_px !== reported.width_px
@@ -1248,6 +1251,7 @@ export function registerKioskRoutes(
             await repo.updateDisplay(match.id, {
               name: nextName,
               native_name: reported.name,
+              is_available: true,
               index: reportedIndex,
               width_px: reported.width_px,
               height_px: reported.height_px,
@@ -1278,6 +1282,7 @@ export function registerKioskRoutes(
               : null;
           await repo.updateDisplay(created.id, {
             native_name: reported.name,
+            is_available: true,
             ...(powerState != null ? { actual_power_state: powerState, actual_power_state_at: new Date().toISOString() } : {}),
           } as any);
           displayBundleChanged = true;
@@ -1300,6 +1305,13 @@ export function registerKioskRoutes(
             id: display.id,
             name: display.name,
           });
+        } else if (display.is_available !== false || display.actual_power_state !== "unknown" || display.actual_power_state_at != null) {
+          await repo.updateDisplay(display.id, {
+            is_available: false,
+            actual_power_state: "unknown",
+            actual_power_state_at: null,
+          });
+          if (display.is_available !== false) disconnectedCount += 1;
         }
       }
       displaySpan?.end({
@@ -1308,6 +1320,7 @@ export function registerKioskRoutes(
         "display.created_count": createdCount,
         "display.updated_count": updatedCount,
         "display.removed_count": removedCount,
+        "display.disconnected_count": disconnectedCount,
       });
       });
       } catch (cause) {

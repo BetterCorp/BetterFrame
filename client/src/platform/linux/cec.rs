@@ -73,8 +73,25 @@ fn run_cec(args: &[&str]) -> bool {
     }
 }
 
+/// Sway can power down a connector while keeping its logical output and
+/// workspace. Disabling the output would move its fullscreen window.
+fn sway_output_power(output: &str, on: bool) -> Option<bool> {
+    std::env::var_os("SWAYSOCK")?;
+    let state = if on { "on" } else { "off" };
+    match Command::new("swaymsg").args(["-q", "--", "output", output, "dpms", state]).status() {
+        Ok(status) if status.success() => Some(true),
+        result => {
+            warn!(?result, %output, %state, "Sway output power command failed");
+            Some(false)
+        }
+    }
+}
+
 /// Turn off all outputs via wlr-randr (Wayland compositors: labwc, wayfire, sway).
 fn wlr_output_off() -> bool {
+    if let Some(ok) = sway_output_power("*", false) {
+        return ok;
+    }
     // Get list of outputs
     let outputs = list_outputs();
     if outputs.is_empty() {
@@ -99,6 +116,9 @@ fn wlr_output_off() -> bool {
 }
 
 fn wlr_output_on() -> bool {
+    if let Some(ok) = sway_output_power("*", true) {
+        return ok;
+    }
     let outputs = list_outputs();
     if outputs.is_empty() {
         warn!("dpms: no outputs found");
@@ -122,6 +142,9 @@ fn wlr_output_on() -> bool {
 }
 
 fn wlr_output_set(output: &str, on: bool) -> bool {
+    if let Some(ok) = sway_output_power(output, on) {
+        return ok;
+    }
     let state = if on { "--on" } else { "--off" };
     match Command::new("wlr-randr")
         .args(["--output", output, state])

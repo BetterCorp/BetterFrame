@@ -1,5 +1,5 @@
 [Unit]
-Description=BetterFrame Kiosk (cage + betterframe-kiosk)
+Description=BetterFrame Kiosk (Sway + betterframe-kiosk)
 Documentation=https://github.com/BetterCorp/BetterFrame
 After=systemd-user-sessions.service systemd-logind.service network.target seatd.service
 Wants=seatd.service
@@ -13,7 +13,7 @@ Type=simple
 User=bfkiosk
 Group=bfkiosk
 SupplementaryGroups=video render input audio
-PAMName=cage
+PAMName=betterframe-kiosk
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
@@ -29,7 +29,8 @@ Environment=XDG_SESSION_TYPE=wayland
 Environment=XDG_SESSION_CLASS=user
 Environment=GST_DEBUG=1
 Environment=LIBSEAT_BACKEND=seatd
-# Cursor: cage/wlroots draws a sprite in the gap between compositor start
+Environment=BF_KIOSK_BINARY=/opt/betterframe/kiosk/betterframe-kiosk
+# Cursor: wlroots draws a sprite in the gap between compositor start
 # and first kiosk frame. Collapse to 1px transparent + force software
 # fallback so XCURSOR_SIZE actually applies (HW cursors ignore size on
 # some GPUs, leaving a default white-arrow visible in the corner).
@@ -40,7 +41,7 @@ Environment=WLR_XCURSOR_THEME=betterframe-empty
 Environment=XCURSOR_SIZE=1
 Environment=WLR_NO_HARDWARE_CURSORS=1
 ExecStartPre=+/usr/local/sbin/betterframe-firmware-rollback.sh
-ExecStart=/bin/sh -lc 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; exec /usr/bin/cage -s -- /opt/betterframe/kiosk/betterframe-kiosk'
+ExecStart=/bin/sh -lc 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; exec /usr/bin/sway --unsupported-gpu --config /etc/sway/betterframe.conf'
 Restart=always
 RestartSec=2
 # App failures must not trigger an OS reboot. The rollback hook restores

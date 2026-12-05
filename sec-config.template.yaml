@@ -67,6 +67,8 @@ default:
         port: 18081
         codeTtlSeconds: 600
         enableDemoTenant: ${BF_ENABLE_DEMO_TENANT}
+        demoTenantSlug: "${BF_DEMO_TENANT_SLUG}"
+        demoDefaultLayout: "${BF_DEMO_DEFAULT_LAYOUT}"
         dataDir: /var/lib/betterframe
         argon2Memory: 65536
         argon2TimeCost: 3

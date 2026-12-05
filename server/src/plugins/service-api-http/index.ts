@@ -75,6 +75,8 @@ const ConfigSchema = av.object(
     host: av.string().default("127.0.0.1"),
     port: av.int().min(1).max(65535).default(18081),
     enableDemoTenant: av.bool().default(false),
+    demoTenantSlug: av.string().default(""),
+    demoDefaultLayout: av.string().default(""),
     codeTtlSeconds: av.int().min(60).max(3600).default(600),
     // Secrets + auth config (shared with admin-http for now)
     dataDir: av.string().minLength(1).default("/var/lib/betterframe"),
@@ -288,7 +290,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
     const clientFirmwarePublicKey = this.config.clientFirmwarePublicKey || (this.config.clientFirmwarePublicKeyBase64
       ? Buffer.from(this.config.clientFirmwarePublicKeyBase64, "base64").toString("utf8")
       : "");
-    try { await prepareDemo(repo, this.config.enableDemoTenant); }
+    try { await prepareDemo(repo, this.config.enableDemoTenant, this.config.demoTenantSlug, this.config.demoDefaultLayout); }
     catch (error) { obs.log.warn("Demo provisioning failed: {error}", { error: String(error) }); }
     this.demoTimer = setInterval(() => {
       if (this.demoCleanup) return;
@@ -297,7 +299,8 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
       }).finally(() => { this.demoCleanup = undefined; });
     }, 60_000);
     this.demoTimer.unref();
-    registerPairingRoutes(app, repo, auth, secrets, codeTtl, firmware, osUpdates, clientFirmwarePublicKey, this.config.enableDemoTenant);
+    registerPairingRoutes(app, repo, auth, secrets, codeTtl, firmware, osUpdates, clientFirmwarePublicKey,
+      this.config.enableDemoTenant, this.config.demoTenantSlug);
     registerKioskRoutes(app, repo, auth, secrets, nodered, firmware, osUpdates, mqtt, clientFirmwarePublicKey);
     registerIoBoxRoutes(app, repo, auth, nodered, mqtt, firmware, secrets);
 
@@ -450,6 +453,7 @@ function registerPairingRoutes(
   osUpdates: OsUpdateApi,
   clientFirmwarePublicKey: string,
   demoEnabled = false,
+  demoTenantSlug = "",
 ): void {
   // Constructed in-function so the BSB schema extractor (which evaluates the
   // module statically) doesn't see a top-level createRateLimiter call.
@@ -477,7 +481,7 @@ function registerPairingRoutes(
       secureClaim: body.secure_claim,
     });
 
-    return { allowDemo: await demoAvailable(repo, demoEnabled), code: result.code, expires_at: result.expiresAt, expires_in_seconds: result.expiresInSeconds, poll_after_ms: PAIR_POLL_AFTER_MS, polling_secret: result.pollingSecret };
+    return { allowDemo: await demoAvailable(repo, demoEnabled, demoTenantSlug), code: result.code, expires_at: result.expiresAt, expires_in_seconds: result.expiresInSeconds, poll_after_ms: PAIR_POLL_AFTER_MS, polling_secret: result.pollingSecret };
   });
 
   app.post("/api/pair/demo", async (event) => {
@@ -491,7 +495,7 @@ function registerPairingRoutes(
       throw createError({ statusCode: 400, statusMessage: "Only the pairing code and polling secret are accepted" });
     }
     const body = validateBody(PairClaimBody, raw);
-    try { await enrollDemo(repo, auth, secrets, demoEnabled, body.code.trim().toUpperCase(), body.polling_secret); }
+    try { await enrollDemo(repo, auth, secrets, demoEnabled, body.code.trim().toUpperCase(), body.polling_secret, demoTenantSlug); }
     catch { throw createError({ statusCode: 409, statusMessage: "Demo enrollment unavailable; refresh pairing and retry" }); }
     return { status: "confirmed" };
   });

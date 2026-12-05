@@ -665,11 +665,12 @@ fn activate(app: &Application) {
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 WorkerMsg::ReconcileDisplays => {
-                    cache_gtk_outputs(&WidgetExt::display(&pairing_window_clone).monitors());
                     let bundle = CURRENT_BUNDLE.with(|bundle| bundle.borrow().clone());
                     let auth = CURRENT_AUTH.with(|auth| auth.borrow().clone());
                     if let (Some(bundle), Some((server, key))) = (bundle, auth) {
                         render_bundle(&app_clone, &pairing_window_clone, bundle, &server, &key);
+                    } else {
+                        cache_gtk_outputs(&WidgetExt::display(&pairing_window_clone).monitors());
                     }
                     let _ = topology_tx.try_send(());
                 }
@@ -1873,6 +1874,9 @@ fn render_bundle(
     server_url: &str,
     kiosk_key: &str,
 ) {
+    // A bundle can arrive before a scheduled hotplug reconciliation. Read
+    // the current GDK list so the mapping uses the live monitor indices.
+    cache_gtk_outputs(&WidgetExt::display(pairing_window).monitors());
     let topology = query_display_topology();
     render_bundle_with_monitors(app, pairing_window, bundle, server_url, kiosk_key, Some(&topology));
 }

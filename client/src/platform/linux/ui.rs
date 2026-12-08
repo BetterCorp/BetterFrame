@@ -387,6 +387,7 @@ fn activate(app: &Application) {
         // Render cached content before any network request so a paired kiosk
         // starts immediately while its server is unavailable or rebooting.
         let _ = tx.send(WorkerMsg::StartupStatus("Loading cached content".into()));
+        crate::linux_hostname_overrides::restore(&server);
         let cached = server::load_cached_bundle();
         if let Some(bundle) = &cached {
             info!("boot: rendering cached bundle");
@@ -1380,12 +1381,50 @@ fn maybe_refresh_onvif(server_url: &str, kiosk_key: &str) {
 
 /// Install the once-per-second watchdog that enforces idle/sleep timeouts
 /// per display. Safe to call multiple times — installs at most once.
+fn refresh_content_network() {
+    use crate::core::hostname_policy::HostnameRoutes;
+    use crate::desktop_hostnames::{active_routes, camera_hostname, proxy_address};
+    thread_local! {
+        static APPLIED_PROXY: Cell<Option<std::net::SocketAddr>> = const { Cell::new(None) };
+        static APPLIED_ROUTES: RefCell<HostnameRoutes> = RefCell::new(HostnameRoutes::default());
+    }
+
+    let proxy = proxy_address();
+    if APPLIED_PROXY.with(|previous| previous.replace(proxy)) != proxy {
+        if let Some(session) = webkit6::NetworkSession::default() {
+            web_policy::apply_hostname_proxy(&session, proxy);
+        }
+        WARM_WEBVIEWS.with(|views| {
+            for entry in views.borrow().values() {
+                if let Some(session) = webkit6::prelude::WebViewExt::network_session(&entry.webview) {
+                    web_policy::apply_hostname_proxy(&session, proxy);
+                }
+            }
+        });
+    }
+
+    let routes = active_routes();
+    APPLIED_ROUTES.with(|previous| {
+        if *previous.borrow() == routes { return; }
+        let old_routes = previous.replace(routes.clone());
+        WARM_CAMERAS.with(|cameras| {
+            for entry in cameras.borrow().values() {
+                let Some(hostname) = camera_hostname(&entry.pipeline) else { continue; };
+                if old_routes.destination(&hostname) != routes.destination(&hostname) {
+                    pipeline::restart(&entry.pipeline, &entry.last_buffer_at, &entry.stream_status, &entry.pipeline_stats);
+                }
+            }
+        });
+    });
+}
+
 fn install_idle_watchdog() {
     if WATCHDOG_INSTALLED.with(|c| c.get()) {
         return;
     }
     WATCHDOG_INSTALLED.with(|c| c.set(true));
     gtk::glib::timeout_add_local(Duration::from_secs(1), move || {
+        refresh_content_network();
         // Drop any pipelines / webviews whose cooling window has elapsed.
         expire_cooling_pipelines();
         expire_cooling_webviews();

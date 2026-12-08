@@ -14,14 +14,13 @@ function page(content: string, error?: string): Response {
 const redirect = (location: string) => new Response(null, { status: 303, headers: { location } });
 
 export function registerHostnameOverrideRoutes(app: H3, deps: AdminDeps): void {
-  const { repo } = deps;
   const defaultsPage = async (user?: string, error?: string) =>
-    page(HostnameDefaultsPage({ user, error, rules: await repo.listHostnameDefaults() }), error);
+    page(HostnameDefaultsPage({ user, error, rules: await deps.repo.listHostnameDefaults() }), error);
   const kioskPage = async (kioskId: string, user?: string, error?: string) => {
-    const kiosk = await repo.getKioskById(kioskId);
+    const kiosk = await deps.repo.getKioskById(kioskId);
     if (!kiosk) throw createError({ statusCode: 404, statusMessage: "Kiosk not found" });
     const [rules, overrides, report] = await Promise.all([
-      repo.listHostnameDefaults(), repo.listKioskHostnameOverrides(kioskId), repo.kioskHostnameReport(kioskId),
+      deps.repo.listHostnameDefaults(), deps.repo.listKioskHostnameOverrides(kioskId), deps.repo.kioskHostnameReport(kioskId),
     ]);
     const policy = resolveHostnamePolicy(rules, overrides);
     return page(KioskHostnameOverridesPage({ user, error, kiosk, rules, overrides, policy, report }), error);
@@ -34,8 +33,8 @@ export function registerHostnameOverrideRoutes(app: H3, deps: AdminDeps): void {
       const body = await readBody<Record<string, unknown>>(event);
       const hostname = normalizeHostname(body?.hostname);
       const target = parseHostnameTarget(body?.kind, body?.value);
-      await repo.saveHostnameDefault({ hostname, ...target });
-      await audit(repo, event, "hostname-override.save-default", { resource_type: "hostname_override", resource_id: hostname, metadata: target });
+      await deps.repo.saveHostnameDefault({ hostname, ...target });
+      await audit(deps.repo, event, "hostname-override.save-default", { resource_type: "hostname_override", resource_id: hostname, metadata: target });
       return redirect(path);
     } catch (cause) {
       return defaultsPage(event.context.user?.username, cause instanceof Error ? cause.message : "Could not save hostname");
@@ -44,8 +43,8 @@ export function registerHostnameOverrideRoutes(app: H3, deps: AdminDeps): void {
   app.post(path + "/:hostname/delete", async event => {
     try {
       const hostname = normalizeHostname(getRouterParam(event, "hostname"));
-      await repo.deleteHostnameDefault(hostname);
-      await audit(repo, event, "hostname-override.remove", { resource_type: "hostname_override", resource_id: hostname });
+      await deps.repo.deleteHostnameDefault(hostname);
+      await audit(deps.repo, event, "hostname-override.remove", { resource_type: "hostname_override", resource_id: hostname });
       return redirect(path);
     } catch (cause) {
       return defaultsPage(event.context.user?.username, cause instanceof Error ? cause.message : "Could not remove hostname");
@@ -59,8 +58,8 @@ export function registerHostnameOverrideRoutes(app: H3, deps: AdminDeps): void {
       const body = await readBody<Record<string, unknown>>(event);
       const hostname = normalizeHostname(body?.hostname);
       const target = body?.kind === "inherit" ? null : parseHostnameTarget(body?.kind, body?.value);
-      await repo.setKioskHostnameOverride(kioskId, hostname, target);
-      await audit(repo, event, "hostname-override.save-kiosk", {
+      await deps.repo.setKioskHostnameOverride(kioskId, hostname, target);
+      await audit(deps.repo, event, "hostname-override.save-kiosk", {
         resource_type: "kiosk", resource_id: kioskId, metadata: { hostname, kind: target?.kind ?? "inherit", value: target?.value ?? null },
       });
       return redirect(path + "/kiosks/" + encodeURIComponent(kioskId));

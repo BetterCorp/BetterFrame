@@ -208,6 +208,7 @@ fn import_legacy_state(legacy: &std::path::Path, persistent: &std::path::Path) -
         "server.url",
         "bundle.json",
         "trusted-cas.json",
+        "hostname-policy.json",
         "cluster.key",
         "encrypt.key",
         "local.key",
@@ -492,6 +493,7 @@ fn remove_pairing_state_files(dir: &PathBuf) {
         "server.url",
         "bundle.json",
         "trusted-cas.json",
+        "hostname-policy.json",
         "cluster.key",
         "encrypt.key",
         "local.key",
@@ -617,7 +619,7 @@ pub fn initiate_pairing(server: &str) -> Result<PairInitiateResponse, String> {
             "proposed_name": hostname,
             "hardware_model": hw_model,
             "firmware_target": crate::firmware::FIRMWARE_TARGET,
-            "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1", "identify-displays-v1"],
+            "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1", "identify-displays-v1", "hostname-overrides-v1"],
             "managed_image": std::path::Path::new("/etc/betterframe/managed-image").is_file(),
             "secure_claim": true
         }))
@@ -996,7 +998,7 @@ pub fn heartbeat(
     let network_interfaces = read_network_interfaces();
     let managed_report = MANAGED_CONFIG_REPORT.lock().ok().and_then(|g| g.clone());
     let mut payload = serde_json::json!({
-        "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1", "identify-displays-v1"],
+        "capabilities": ["rtsp", "gstreamer", "gtk4", "web-action-groups-v1", "identify-displays-v1", "hostname-overrides-v1"],
         "trusted_ca_status": match load_trusted_cas() {
             Ok(cas) => crate::linux_trusted_cas::sync(&cas),
             Err(error) => crate::trusted_cas::load_error(error),
@@ -1035,6 +1037,9 @@ pub fn heartbeat(
         "pipeline_stats": serde_json::to_value(crate::pipeline::telemetry()).unwrap_or_default(),
         "tailscale": tailscale_status(),
     });
+    if let Some(report) = crate::linux_hostname_overrides::report() {
+        payload["hostname_policy_status"] = report;
+    }
     if let Some(report) = managed_report {
         if let Some(err) = report.error {
             payload["managed_config_error"] = serde_json::json!(err);
@@ -1084,6 +1089,9 @@ pub fn heartbeat(
                             }
                         }
                     }
+                }
+                if let Some(policy) = body.get("hostname_policy") {
+                    crate::linux_hostname_overrides::accept(server, policy);
                 }
                 crate::update_recovery::record_heartbeat(server, &body, policy_request);
                 let fw = body.get("firmware_channel").and_then(|v| v.as_str());

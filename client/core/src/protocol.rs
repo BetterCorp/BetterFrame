@@ -196,6 +196,7 @@ pub struct HeartbeatResponse {
     #[serde(default)]
     pub trusted_cas: Option<Vec<crate::bundle::TrustedCa>>,
     pub pending_config: Option<PendingConfig>,
+    pub hostname_policy: Option<crate::hostname_policy::HostnamePolicy>,
 }
 
 #[derive(Debug, Deserialize)]

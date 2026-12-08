@@ -11,6 +11,9 @@ pub(super) fn create(config: &WebPermissions, ephemeral: bool) -> webkit6::WebVi
     let view = if ephemeral {
         builder.network_session(&webkit6::NetworkSession::new_ephemeral()).build()
     } else { builder.build() };
+    if let (Some(proxy), Some(session)) = (crate::desktop_hostnames::proxy_address(), view.network_session()) {
+        apply_hostname_proxy(&session, Some(proxy));
+    }
     if let Some(settings) = webkit6::prelude::WebViewExt::settings(&view) {
         settings.set_enable_media(true);
         settings.set_enable_media_stream(true);
@@ -21,6 +24,15 @@ pub(super) fn create(config: &WebPermissions, ephemeral: bool) -> webkit6::WebVi
         settings.set_javascript_can_open_windows_automatically(true);
     }
     view
+}
+
+pub(super) fn apply_hostname_proxy(session: &webkit6::NetworkSession, proxy: Option<std::net::SocketAddr>) {
+    if let Some(proxy) = proxy {
+        let settings = webkit6::NetworkProxySettings::new(Some(&format!("http://{proxy}")), &[]);
+        session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
+    } else {
+        session.set_proxy_settings(webkit6::NetworkProxyMode::Default, None);
+    }
 }
 
 fn origin(uri: &str) -> Option<String> {

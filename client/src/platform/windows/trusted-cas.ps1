@@ -54,7 +54,8 @@ public static class BetterFrameCaSignature {
     $journal = Join-Path $env:BF_CA_STATE 'ownership.json'
     $owned = @{}
     $previous = @{}
-    $manual = $false
+    $missing = @()
+    $withdrawn = @()
     if (Test-Path -LiteralPath $journal) {
         $saved = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json
         $changed = [bool]$saved.dirty
@@ -63,17 +64,20 @@ public static class BetterFrameCaSignature {
     }
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     $canWrite = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    function Require-Administrator {
-        if (-not $canWrite) { throw [UnauthorizedAccessException]::new('Run the BetterFrame agent as administrator to manage machine certificates, or install/remove the assigned roots manually in the machine Trusted Root Certification Authorities store.') }
-    }
     $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
     if ($canWrite) { $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite) }
     else { $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly) }
     foreach ($fp in @($owned.Keys)) {
         if ($fp -cnotmatch '^[0-9a-f]{64}$') { throw 'Corrupt CA ownership journal' }
         if ($desired.ContainsKey($fp)) { continue }
-        foreach ($cert in @($store.Certificates)) {
-            if ((Hash-Bytes $cert.RawData) -ceq $fp) { Require-Administrator; Write-AtomicJson $journal @{ owned = $owned; previous = $previous; dirty = $true }; $store.Remove($cert); $changed = $true }
+        $matching = @($store.Certificates | Where-Object { (Hash-Bytes $_.RawData) -ceq $fp })
+        if (-not $canWrite -and $matching.Count) {
+            $withdrawn += @($matching | ForEach-Object { $_.Thumbprint })
+            continue
+        }
+        foreach ($cert in $matching) {
+            Write-AtomicJson $journal @{ owned = $owned; previous = $previous; dirty = $true }
+            $store.Remove($cert); $changed = $true
         }
         $owned.Remove($fp)
         Write-AtomicJson $journal @{ owned = $owned; previous = $previous; dirty = $true }
@@ -86,7 +90,7 @@ public static class BetterFrameCaSignature {
         }
         if (-not $canWrite) {
             if ($previous.ContainsKey($fp) -and $previous[$fp] -eq 'present') { $changed = $true }
-            $previous[$fp] = 'missing'; $manual = $true; continue
+            $previous[$fp] = 'missing'; $missing += $fp; continue
         }
         $owned[$fp] = $desired[$fp].Thumbprint
         Write-AtomicJson $journal @{ owned = $owned; previous = $previous; dirty = $true }
@@ -96,10 +100,11 @@ public static class BetterFrameCaSignature {
     foreach ($fp in @($previous.Keys)) {
         if ($fp -cnotmatch '^[0-9a-f]{64}$') { throw 'Corrupt manual CA journal' }
         if ($desired.ContainsKey($fp)) { continue }
-        $present = @($store.Certificates | Where-Object { (Hash-Bytes $_.RawData) -ceq $fp }).Count -gt 0
-        if ($present) {
+        $matching = @($store.Certificates | Where-Object { (Hash-Bytes $_.RawData) -ceq $fp })
+        if ($matching.Count) {
             if ($previous[$fp] -ne 'present') { $changed = $true }
-            $previous[$fp] = 'present'; $manual = $true
+            $previous[$fp] = 'present'
+            $withdrawn += @($matching | ForEach-Object { $_.Thumbprint })
         } else {
             if ($previous[$fp] -ne 'missing') { $changed = $true }
             $previous.Remove($fp)
@@ -107,7 +112,23 @@ public static class BetterFrameCaSignature {
     }
     Write-AtomicJson $journal @{ owned = $owned; previous = $previous; dirty = $false }
     if ($validityErrors.Count) { $report.state = 'error'; $report.message = ($validityErrors -join '; '); if ($report.message.Length -gt 1024) { $report.message = $report.message.Substring(0, 1024) } }
-    elseif ($manual) { $report.state = 'manual_action'; $report.message = 'Install assigned roots or remove previously requested roots manually in the machine Trusted Root Certification Authorities store.' }
+    elseif ($missing.Count -or $withdrawn.Count) {
+        $report.state = 'manual_action'
+        $steps = @()
+        if ($missing.Count) {
+            $hashes = @($missing | Sort-Object -Unique)
+            $message = 'Install the CA roots from Trusted CAs in Local Computer > Trusted Root Certification Authorities. Missing SHA-256: ' + (($hashes | Select-Object -First 5) -join ', ')
+            if ($hashes.Count -gt 5) { $message += " and $($hashes.Count - 5) more" }
+            $steps += $message
+        }
+        if ($withdrawn.Count) {
+            $thumbprints = @($withdrawn | Sort-Object -Unique)
+            $message = 'Remove the previously requested roots from certlm.msc. Windows thumbprint: ' + (($thumbprints | Select-Object -First 7) -join ', ')
+            if ($thumbprints.Count -gt 7) { $message += " and $($thumbprints.Count - 7) more" }
+            $steps += $message
+        }
+        $report.message = $steps -join '. '
+    }
     else { $report.state = 'applied' }
 } catch {
     if ($_.Exception -is [UnauthorizedAccessException]) { $report.state = 'manual_action' }

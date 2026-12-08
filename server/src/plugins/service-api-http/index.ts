@@ -1,3 +1,4 @@
+import { trustedCaPolicy } from "../../shared/trusted-cas.js";
 import { HOSTNAME_OVERRIDES_CAPABILITY } from "../../shared/hostname-overrides.js";
 import { registerSimpleVmsIngress } from "../../shared/simple-vms-http.js";
 import { selectWindowsRelease, windowsPushRequest, windowsUpdatePolicy } from "../../shared/windows-updates.js";
@@ -1341,7 +1342,7 @@ export function registerKioskRoutes(
     // computing whether the server still has a newer config to deliver.
     const fresh = await repo.getKioskById(kiosk.id);
     // Trust must converge even when this player has no display/layout bundle.
-    const trusted_cas = (await repo.trustedCasForKiosk(kiosk.id)).map(({ pem, fingerprint_sha256 }) => ({ pem, fingerprint_sha256 }));
+    const trusted_cas = trustedCaPolicy(await repo.listActiveTrustedCas());
     const acceptsHostnamePolicy = (body.capabilities ?? fresh?.capabilities ?? []).includes(HOSTNAME_OVERRIDES_CAPABILITY);
     if (acceptsHostnamePolicy && body.hostname_policy_status) {
       await repo.reportHostnamePolicy(kiosk.id, body.hostname_policy_status, kiosk.key_hash);

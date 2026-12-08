@@ -18,7 +18,7 @@ test("desktop disable removes assignments, preserves enrollment and updates, and
     {id:"second",name:"Desktop: DISPLAY2",index:1,is_enabled:true,default_layout_id:"layout",width_px:1280,height_px:720},
   ];
   const repo = {...f.repo, adapter:{...f.repo.adapter,dialect:()=>"sqlite"}, getKioskById:async()=>kiosk, listDisplaysForKiosk:async()=>displays,
-    trustedCasForKiosk:async()=>[{pem:"fixture-public-ca",fingerprint_sha256:"a".repeat(64)}],
+    listActiveTrustedCas:async()=>[{pem:"fixture-public-ca",fingerprint_sha256:"a".repeat(64)}],
     listActiveOsUpdateRolloutsForKiosk:async()=>[],getLatestOsUpdateRelease:async()=>null,
     touchKiosk:async()=>{},getSetupExtra:async()=>null,deleteDisplayIfUnused:async()=>false,
     updateDisplay:async(id:string,patch:object)=>Object.assign(displays.find(d=>d.id===id)!,patch),

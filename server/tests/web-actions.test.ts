@@ -160,7 +160,7 @@ test("device action results are bound to the reporting kiosk and desktop capabil
     getDisplayById:async(id:string)=>({id,kiosk_id:id==="display"?"kiosk":"another"}),
     getKioskById:async()=>({id:"kiosk",enabled:true,capabilities:["gtk4"]}),
     updateKiosk:async(_:string,patch:Record<string,unknown>)=>{updates.push(patch);},
-    trustedCasForKiosk:async()=>[], touchKiosk:async()=>{},getSetupExtra:async()=>null,listDisplaysForKiosk:async()=>[],
+    listActiveTrustedCas:async()=>[], touchKiosk:async()=>{},getSetupExtra:async()=>null,listDisplaysForKiosk:async()=>[],
   } as never,{} as never,{} as never,{} as never,{} as never,{} as never,{publishTelemetry(){}} as never,"");
   const post=(path:string,body:unknown)=>app.request(`http://bf.test/api/kiosk/${path}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
   const result={request_id:"request",display_id:"display",cell_id:"block",group:"custom",ok:true};

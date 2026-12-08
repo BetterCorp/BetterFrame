@@ -1,10 +1,11 @@
+import { X509Certificate } from "node:crypto";
 import { type H3, assertBodySize, getRouterParam, readBody } from "h3";
 import { uuidv7 } from "uuidv7";
 import type { AdminDeps } from "./index.js";
 import { htmlPage } from "./html-response.js";
 import { audit } from "../../shared/audit.js";
 import { getCoordinator } from "../../shared/coordinator-registry.js";
-import { MAX_CA_BYTES, parseTrustedCa, trustedCaAssignment } from "../../shared/trusted-cas.js";
+import { MAX_CA_BYTES, parseTrustedCa } from "../../shared/trusted-cas.js";
 import { TrustedCasPage } from "../../web-templates/trusted-ca-pages.js";
 
 export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
@@ -12,7 +13,7 @@ export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
   const redirect = () => new Response(null, { status: 303, headers: { location: "/admin/trusted-cas" } });
   const page = async (user?: string, error?: string) => htmlPage(TrustedCasPage({ user, error,
     cas: await deps.repo.listTrustedCas(), kiosks: await deps.repo.listKiosks(),
-    assignments: await deps.repo.listTrustedCaAssignments(), reports: await deps.repo.listTrustedCaReports() }));
+    reports: await deps.repo.listTrustedCaReports() }));
   app.get("/admin/trusted-cas", event => page(event.context.user?.username));
   app.post("/admin/trusted-cas", async event => {
     await assertBodySize(event, 32 * 1024);
@@ -35,6 +36,7 @@ export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
       const ca = { id: uuidv7(), name: name.trim(), ...parsed };
       const persisted = await deps.repo.saveTrustedCa(ca);
       await audit(deps.repo, event, "trusted-ca.upload", { resource_type: "trusted_ca", resource_id: persisted.id, metadata: { fingerprint_sha256: persisted.fingerprint_sha256 } });
+      notify();
       return redirect();
     } catch (cause) {
       const response = await page(event.context.user?.username, cause instanceof Error ? cause.message : "Invalid certificate");
@@ -43,7 +45,15 @@ export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
   });
   app.get("/admin/trusted-cas/:id/certificate", async event => {
     const ca = await deps.repo.getTrustedCa(getRouterParam(event, "id") ?? "");
-    return ca ? new Response(ca.pem, { headers: { "content-type": "application/x-x509-ca-cert", "content-disposition": `attachment; filename="betterframe-${ca.fingerprint_sha256}.crt"`, "cache-control": "no-store" } }) : new Response("Certificate not found", { status: 404 });
+    if (!ca) return new Response("Certificate not found", { status: 404 });
+    const der = new URL(event.req.url).searchParams.get("format") === "der";
+    return new Response(der ? new X509Certificate(ca.pem).raw : ca.pem, {
+      headers: {
+        "content-type": "application/x-x509-ca-cert",
+        "content-disposition": `attachment; filename="betterframe-${ca.fingerprint_sha256}.${der ? "cer" : "crt"}"`,
+        "cache-control": "no-store",
+      },
+    });
   });
   app.post("/admin/trusted-cas/:id/delete", async event => {
     const id = getRouterParam(event, "id") ?? "";
@@ -52,25 +62,5 @@ export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
     await deps.repo.deleteTrustedCa(id);
     await audit(deps.repo, event, "trusted-ca.delete", { resource_type: "trusted_ca", resource_id: id, metadata: { fingerprint_sha256: ca.fingerprint_sha256 } });
     notify(); return redirect();
-  });
-  app.post("/admin/trusted-cas/players/:id", async event => {
-    await assertBodySize(event, 16 * 1024);
-    const id = getRouterParam(event, "id") ?? "";
-    if (!await deps.repo.getKioskById(id)) return new Response("Player not found", { status: 404 });
-    try {
-      const body = await readBody<Record<string, unknown>>(event);
-      const ids = trustedCaAssignment(body?.["ca_ids"]);
-      for (const caId of ids) {
-        const ca = await deps.repo.getTrustedCa(caId);
-        if (!ca) throw new Error("Certificate not found in this tenant");
-        parseTrustedCa(ca.pem);
-      }
-      await deps.repo.assignTrustedCas(id, ids);
-      await audit(deps.repo, event, "trusted-ca.assign", { resource_type: "kiosk", resource_id: id, metadata: { ca_ids: ids } });
-      notify(); return redirect();
-    } catch (cause) {
-      const response = await page(event.context.user?.username, cause instanceof Error ? cause.message : "Invalid assignment");
-      return new Response(response.body, { status: 422, headers: response.headers });
-    }
   });
 }

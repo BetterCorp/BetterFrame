@@ -61,7 +61,9 @@ try {
     Assert-True ($source.Contains($permissionCheck)) 'Agent permission check changed'
     $source.Replace($permissionCheck, '$canWrite = $false') | Set-Content -LiteralPath $manualScript -Encoding utf8
     Apply @((Item $first), (Item $external)) 0 $manualScript
-    Assert-True ((Get-Content -LiteralPath $env:BF_CA_REPORT -Raw | ConvertFrom-Json).state -eq 'manual_action') 'Missing root did not request manual installation'
+    $manualReport = Get-Content -LiteralPath $env:BF_CA_REPORT -Raw | ConvertFrom-Json
+    Assert-True ($manualReport.state -eq 'manual_action') 'Missing root did not request manual installation'
+    Assert-True ($manualReport.message.Contains((Fingerprint $first))) 'Manual install report did not identify the missing root'
     $manualJournal = Get-Content -LiteralPath (Join-Path $directory 'ownership.json') -Raw | ConvertFrom-Json
     Assert-True (@($manualJournal.previous.PSObject.Properties).Count -eq 1) 'Manual tracking claimed the pre-existing root'
     Assert-True ($null -ne $manualJournal.previous.PSObject.Properties[(Fingerprint $first)]) 'Manually requested root was not tracked'
@@ -70,7 +72,9 @@ try {
     Apply @((Item $first), (Item $external)) 0 $manualScript
     Assert-True ((Get-Content -LiteralPath $env:BF_CA_REPORT -Raw | ConvertFrom-Json).state -eq 'applied') 'Manual installation was not detected'
     Apply @() 0 $manualScript
-    Assert-True ((Get-Content -LiteralPath $env:BF_CA_REPORT -Raw | ConvertFrom-Json).state -eq 'manual_action') 'Unassignment failed to request manual removal'
+    $manualReport = Get-Content -LiteralPath $env:BF_CA_REPORT -Raw | ConvertFrom-Json
+    Assert-True ($manualReport.state -eq 'manual_action') 'Policy withdrawal failed to request manual removal'
+    Assert-True ($manualReport.message.Contains($first.Thumbprint)) 'Manual removal report did not identify the withdrawn root'
     Assert-True (Installed $first) 'Manual root was silently removed'
     $root.Open('ReadWrite'); $root.Remove($first); $root.Close()
     Apply @() 10 $manualScript

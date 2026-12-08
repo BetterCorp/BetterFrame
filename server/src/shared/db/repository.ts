@@ -313,6 +313,11 @@ export class Repository {
       if (existing) return existing;
       const count = await this._get<{ count: string }>("SELECT COUNT(*) AS count FROM trusted_cas");
       if (Number(count?.count) >= 128) throw new Error("A tenant can store at most 128 CA certificates");
+      const active = await this._get<{ count: string }>(`SELECT COUNT(*) AS count FROM trusted_cas
+        WHERE not_before::timestamptz <= now() AND not_after::timestamptz > now()`);
+      if (Number(active?.count) >= MAX_TRUSTED_CAS) {
+        throw new Error(`The tenant can distribute at most ${MAX_TRUSTED_CAS} active CA certificates`);
+      }
       const inserted = await this._get<TrustedCa>(`INSERT INTO trusted_cas (id, name, pem, fingerprint_sha256, subject, not_before, not_after)
         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
         [ca.id, ca.name, ca.pem, ca.fingerprint_sha256, ca.subject, ca.not_before, ca.not_after]);
@@ -328,28 +333,9 @@ export class Repository {
     void this.notify("trusted_cas", "delete", id);
   }
 
-  async trustedCasForKiosk(kioskId: string): Promise<TrustedCa[]> {
-    return this._all<TrustedCa>(`SELECT ca.* FROM trusted_cas ca JOIN kiosk_trusted_cas a ON a.ca_id = ca.id
-      WHERE a.kiosk_id = ? AND ca.not_before::timestamptz <= now()
-        AND ca.not_after::timestamptz > now() ORDER BY ca.fingerprint_sha256`, [kioskId]);
-  }
-
-  async assignTrustedCas(kioskId: string, ids: string[]): Promise<void> {
-    if (ids.length > MAX_TRUSTED_CAS) throw new Error("Select at most 32 CA certificates");
-    await this.transact(async () => {
-      const kiosk = await this._get("SELECT id FROM kiosks WHERE id = ? FOR UPDATE", [kioskId]);
-      if (!kiosk) throw new Error("Player not found");
-      for (const id of ids) {
-        if (!await this.getTrustedCa(id)) throw new Error("CA certificate not found in this tenant");
-      }
-      await this._run("DELETE FROM kiosk_trusted_cas WHERE kiosk_id = ?", [kioskId]);
-      for (const id of new Set(ids)) await this._run("INSERT INTO kiosk_trusted_cas (kiosk_id, ca_id) VALUES (?, ?)", [kioskId, id]);
-    });
-    void this.notify("kiosk_trusted_cas", "update", kioskId);
-  }
-
-  async listTrustedCaAssignments(): Promise<Array<{ kiosk_id: string; ca_id: string }>> {
-    return this._all("SELECT kiosk_id, ca_id FROM kiosk_trusted_cas ORDER BY kiosk_id, ca_id");
+  async listActiveTrustedCas(): Promise<TrustedCa[]> {
+    return this._all<TrustedCa>(`SELECT * FROM trusted_cas WHERE not_before::timestamptz <= now()
+      AND not_after::timestamptz > now() ORDER BY fingerprint_sha256`);
   }
 
   async reportTrustedCas(kioskId: string, report: TrustedCaStatus, authenticatedKeyHash: string): Promise<void> {

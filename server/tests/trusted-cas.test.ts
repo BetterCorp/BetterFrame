@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { H3 } from "h3";
-import { parseTrustedCa, trustedCaAssignment, trustedCaRevision, activeTrustedCas } from "../src/shared/trusted-cas.js";
+import { parseTrustedCa, trustedCaPolicy, trustedCaRevision, activeTrustedCas } from "../src/shared/trusted-cas.js";
 import { registerTrustedCaRoutes } from "../src/plugins/service-admin-http/routes-trusted-cas.js";
 import { registerMiddleware } from "../src/plugins/service-admin-http/middleware.js";
 import { TrustedCasPage } from "../src/web-templates/trusted-ca-pages.js";
@@ -48,30 +48,25 @@ test("CA validation canonicalizes PEM/DER and rejects private keys, chains, leaf
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("assignment parsing is bounded and revisions ignore ordering", () => {
-  assert.deepEqual(trustedCaAssignment(undefined), []);
-  assert.deepEqual(trustedCaAssignment("ca"), ["ca"]);
-  assert.deepEqual(trustedCaAssignment(["b", "a", "b"]), ["a", "b"]);
-  assert.throws(() => trustedCaAssignment(["../ca"]));
-  assert.throws(() => trustedCaAssignment(Array(33).fill("ca")));
+test("wire policy stays within kiosk limits and revisions ignore ordering", () => {
+  assert.deepEqual(trustedCaPolicy([]), []);
+  assert.equal(trustedCaPolicy(Array(32).fill(ca))?.length, 32);
+  assert.equal(trustedCaPolicy(Array(33).fill(ca)), undefined);
   assert.equal(trustedCaRevision([]), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   assert.equal(trustedCaRevision([ca, { ...ca, fingerprint_sha256: "b".repeat(64) }]), trustedCaRevision([{ ...ca, fingerprint_sha256: "b".repeat(64) }, ca]));
 });
 
 function routeFixture(middleware = false, role = "admin") {
   const certificates = new Map([[ca.id, ca]]);
-  let assigned: string[] = [], reports: any[] = [];
   const audits: any[] = [];
   const kiosk = { id: "player", name: "Player", capabilities: ["android-viewer"] };
   const repo = {
     adapter: { dialect: () => "sqlite" }, isSetupComplete: async () => true,
     listTrustedCas: async () => [...certificates.values()], getTrustedCa: async (id: string) => certificates.get(id) ?? null,
     saveTrustedCa: async (value: any) => { const existing = [...certificates.values()].find(c => c.fingerprint_sha256 === value.fingerprint_sha256); if (existing) return existing; certificates.set(value.id, value); return value; },
-    deleteTrustedCa: async (id: string) => { certificates.delete(id); assigned = assigned.filter(item => item !== id); },
+    deleteTrustedCa: async (id: string) => { certificates.delete(id); },
     listKiosks: async () => [kiosk], getKioskById: async (id: string) => id === "player" ? kiosk : null,
-    assignTrustedCas: async (_id: string, ids: string[]) => { assigned = ids; },
-    listTrustedCaAssignments: async () => assigned.map(ca_id => ({ kiosk_id: "player", ca_id })),
-    listTrustedCaReports: async () => reports, insertAudit: async (input: any) => audits.push(input),
+    listTrustedCaReports: async () => [], insertAudit: async (input: any) => audits.push(input),
   };
   const auth = { resolveSession: async () => ({ user: { id: "admin", username: "Admin", role }, tenant: { id: "tenant", slug: "default" }, session: { csrf_token: "csrf" } }) };
   const app = new H3();
@@ -79,7 +74,7 @@ function routeFixture(middleware = false, role = "admin") {
   if (middleware) registerMiddleware(app, deps);
   registerTrustedCaRoutes(app, deps);
   const post = (path: string, value: unknown) => app.request("http://bf.test" + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
-  return { app, post, certificates, audits, assigned: () => assigned, setReports: (value: any[]) => { reports = value; } };
+  return { app, post, certificates, audits };
 }
 
 test("admin routes upload multipart/PEM, download and delete with audit and no trust of unknown tenant IDs", async () => {
@@ -90,21 +85,17 @@ test("admin routes upload multipart/PEM, download and delete with audit and no t
   assert.equal((await f.post("/admin/trusted-cas", { name: "Bad", pem: privateKey })).status, 422);
   const form = new FormData(); form.set("name", "Root"); form.set("certificate", new File([new X509Certificate(pem).raw], "root.der"));
   assert.equal((await f.app.request("http://bf.test/admin/trusted-cas", { method: "POST", body: form })).status, 303);
-  assert.equal((await f.post("/admin/trusted-cas/players/player", { ca_ids: ["ca"] })).status, 303);
-  assert.deepEqual(f.assigned(), ["ca"]);
-  assert.equal((await f.post("/admin/trusted-cas/players/player", { ca_ids: ["other-tenant"] })).status, 422);
-  assert.deepEqual(f.assigned(), ["ca"]);
-  const encoded = new URLSearchParams(); encoded.append("ca_ids", "ca");
-  assert.equal((await f.app.request("http://bf.test/admin/trusted-cas/players/player", { method: "POST", body: encoded })).status, 303);
+  assert.equal((await f.post("/admin/trusted-cas/players/player", { ca_ids: ["ca"] })).status, 404);
   const download = await f.app.request("http://bf.test/admin/trusted-cas/ca/certificate");
   assert.equal(await download.text(), ca.pem);
   assert.match(download.headers.get("content-disposition")!, /attachment/);
-  assert.equal((await f.post("/admin/trusted-cas/players/player", {})).status, 303);
-  assert.deepEqual(f.assigned(), []);
+  const windowsDownload = await f.app.request("http://bf.test/admin/trusted-cas/ca/certificate?format=der");
+  assert.match(windowsDownload.headers.get("content-disposition")!, /\.cer"/);
+  assert.deepEqual(Buffer.from(await windowsDownload.arrayBuffer()), new X509Certificate(pem).raw);
   assert.equal((await f.post("/admin/trusted-cas/ca/delete", {})).status, 303);
   assert.equal(f.certificates.size, 0);
   assert.equal((await f.app.request("http://bf.test/admin/trusted-cas/ca/certificate")).status, 404);
-  assert.ok(f.audits.some(a => a.action === "trusted-ca.assign"));
+  assert.ok(f.audits.some(a => a.action === "trusted-ca.delete"));
   assert.doesNotMatch(JSON.stringify(f.audits), /PRIVATE KEY|BEGIN CERTIFICATE/);
 });
 
@@ -113,39 +104,51 @@ test("CA admin routes enforce existing authentication, operator denial, and CSRF
   const operator = routeFixture(true, "operator");
   assert.equal((await operator.app.request("http://bf.test/admin/trusted-cas", { headers: { cookie: "session=x" } })).status, 403);
   const admin = routeFixture(true);
-  const request = (cookie: string, origin: string) => admin.app.request("http://bf.test/admin/trusted-cas/players/player", { method: "POST", headers: { cookie, origin, host: "bf.test", "content-type": "application/json" }, body: JSON.stringify({ ca_ids: ["ca"] }) });
+  const request = (cookie: string, origin: string) => admin.app.request("http://bf.test/admin/trusted-cas", { method: "POST", headers: { cookie, origin, host: "bf.test", "content-type": "application/json" }, body: JSON.stringify({ name: "Internal", pem }) });
   assert.equal((await request("session=x", "http://bf.test")).status, 403);
   assert.equal((await request("session=x; betterframe_csrf=csrf", "http://attacker.test")).status, 403);
-  assert.deepEqual(admin.assigned(), []);
+  assert.equal(admin.audits.length, 0);
   assert.equal((await request("session=x; betterframe_csrf=csrf", "http://bf.test")).status, 303);
 });
 
-test("CA page escapes names and exposes pending, manual action and recorded application separately", () => {
-  const html = String(TrustedCasPage({ cas: [{ ...ca, name: "<script>bad()</script>" }], kiosks: [{ id: "player", name: "Player" }] as never,
-    assignments: [{ kiosk_id: "player", ca_id: "ca" }], reports: [{ kiosk_id: "player", revision: trustedCaRevision([ca]), state: "manual_action", message: "Install through Settings", reported_at: new Date().toISOString() }] }));
-  assert.doesNotMatch(html, /<script>bad/); assert.match(html, /&lt;script&gt;/); assert.match(html, /Manual action required/);
+test("CA page shows tenant-wide policy and explains Windows manual action", () => {
+  const html = String(TrustedCasPage({
+    cas: [{ ...ca, name: "<script>bad()</script>" }],
+    kiosks: [{ id: "player", name: "Player", capabilities: ["windows"] }] as never,
+    reports: [{ kiosk_id: "player", revision: trustedCaRevision([ca]), state: "manual_action", message: "Install through the certificate wizard", reported_at: new Date().toISOString() }],
+  }));
+  assert.doesNotMatch(html, /<script>bad|name="ca_ids"/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /Every kiosk in this tenant/);
+  assert.match(html, /Manual action required/);
+  assert.match(html, /href="#manual-windows-ca"/);
+  assert.match(html, /Download Windows .cer/);
+  assert.match(html, /Local Machine.*Trusted Root Certification Authorities/);
+  assert.match(html, /certlm\.msc/);
+  assert.match(html, /Remove from all kiosks/);
 });
 
-test("assigned public CAs change bundle versions; removal emits an empty set and leaves unrelated players unchanged", async () => {
-  let assigned = [ca];
+test("adding and removing a public root changes the bundle of every kiosk in the tenant", async () => {
+  let active = [ca];
   const repo = { adapter: { all: async () => [], get: async () => undefined },
     getKioskById: async (id: string) => ({ id, name: "Viewer", capabilities: ["android-viewer"], encrypt_key_encrypted: "key" }),
     listDisplaysForKiosk: async () => [{ id: "display", name: "Main", is_enabled: true, width_px: 1920, height_px: 1080 }],
     layoutsForDisplayId: async () => [], listCameraDevices: async () => [],
-    trustedCasForKiosk: async (id: string) => id === "assigned" ? assigned : [] };
+    listActiveTrustedCas: async () => active };
   const secrets = { decryptString: () => "key" };
-  const first = await generateBundle(repo as never, secrets as never, "assigned", undefined);
-  const other = await generateBundle(repo as never, secrets as never, "other", undefined);
-  const repeated = await generateBundle(repo as never, secrets as never, "assigned", undefined);
-  assert.equal(first?.version, repeated?.version);
-  assert.deepEqual(first?.trusted_cas, [{ pem: ca.pem, fingerprint_sha256: ca.fingerprint_sha256 }]);
-  assigned = [];
-  const removed = await generateBundle(repo as never, secrets as never, "assigned", undefined);
-  assert.deepEqual(removed?.trusted_cas, []); assert.notEqual(first?.version, removed?.version);
-  assert.equal(other?.version, (await generateBundle(repo as never, secrets as never, "other", undefined))?.version);
+  const bundle = (id: string) => generateBundle(repo as never, secrets as never, id, undefined);
+  const original = await Promise.all(["first", "other"].map(bundle));
+  assert.equal(original[0]?.version, (await bundle("first"))?.version);
+  for (const value of original) assert.deepEqual(value?.trusted_cas, [{ pem: ca.pem, fingerprint_sha256: ca.fingerprint_sha256 }]);
+  active = [];
+  const updated = await Promise.all(["first", "other"].map(bundle));
+  for (const [index, value] of updated.entries()) {
+    assert.deepEqual(value?.trusted_cas, []);
+    assert.notEqual(value?.version, original[index]?.version);
+  }
 });
 
-test("PostgreSQL CA assignments and reports remain tenant-local and survive reopening", { skip: !process.env["BF_TEST_PG_URL"] }, async () => {
+test("PostgreSQL CA policy and reports remain tenant-local and survive reopening", { skip: !process.env["BF_TEST_PG_URL"] }, async () => {
   const adapter = new PgAdapter(process.env["BF_TEST_PG_URL"]!);
   const schemas = [0, 1].map(() => "ca_test_" + randomBytes(6).toString("hex"));
   const migrations = TENANT_MIGRATIONS.filter(sql => /^CREATE TABLE (trusted_cas|kiosk_trusted_cas|kiosk_trust_status) \(/.test(sql));
@@ -159,15 +162,15 @@ test("PostgreSQL CA assignments and reports remain tenant-local and survive reop
       await adapter.run("INSERT INTO kiosks(id, key_hash) VALUES (?, ?)", ["player", "original"]);
     });
     const repo = new Repository(adapter, async () => {});
-    await adapter.withSearchPath(schemas[0]!, async () => { await repo.saveTrustedCa(ca); await repo.assignTrustedCas("player", [ca.id]); await repo.reportTrustedCas("player", { revision: trustedCaRevision([ca]), state: "applied", message: "" }, "original"); });
+    await adapter.withSearchPath(schemas[0]!, async () => { await repo.saveTrustedCa(ca); await repo.reportTrustedCas("player", { revision: trustedCaRevision([ca]), state: "applied", message: "" }, "original"); });
     await adapter.withSearchPath(schemas[1]!, async () => {
       assert.deepEqual(await repo.listTrustedCas(), []);
-      await assert.rejects(() => repo.assignTrustedCas("player", [ca.id]), /this tenant/);
+      assert.deepEqual(await repo.listActiveTrustedCas(), []);
       assert.deepEqual(await repo.listTrustedCaReports(), []);
     });
     const reopened = new Repository(adapter, async () => {});
     await adapter.withSearchPath(schemas[0]!, async () => {
-      assert.deepEqual(await reopened.trustedCasForKiosk("player"), [ca]);
+      assert.deepEqual(await reopened.listActiveTrustedCas(), [ca]);
       assert.equal((await reopened.listTrustedCaReports())[0]?.state, "applied");
       const duplicate = await reopened.saveTrustedCa({ ...ca, id: "duplicate-id", name: "Other name" });
       assert.equal(duplicate.id, ca.id); assert.equal(duplicate.name, ca.name);
@@ -185,21 +188,28 @@ test("PostgreSQL CA assignments and reports remain tenant-local and survive reop
       assert.deepEqual(await reopened.listTrustedCaReports(), [], "An in-flight retired-key report cannot restore stale status");
       await reopened.reportTrustedCas("player", { revision: trustedCaRevision([ca]), state: "applied", message: "" }, "replacement");
       assert.equal((await reopened.listTrustedCaReports())[0]?.state, "applied");
-      assert.deepEqual(await reopened.trustedCasForKiosk("player"), [ca]);
+      assert.deepEqual(await reopened.listActiveTrustedCas(), [ca]);
       await adapter.run("UPDATE trusted_cas SET not_after = ? WHERE id = ?", ["2000-01-01T00:00:00.000Z", ca.id]);
-      assert.deepEqual(await reopened.trustedCasForKiosk("player"), []);
+      assert.deepEqual(await reopened.listActiveTrustedCas(), []);
       await adapter.run("UPDATE trusted_cas SET not_after = ? WHERE id = ?", [ca.not_after, ca.id]);
-      await assert.rejects(() => reopened.assignTrustedCas("player", ["missing"]));
-      assert.deepEqual(await reopened.trustedCasForKiosk("player"), [ca]);
-      await reopened.deleteTrustedCa(ca.id); assert.deepEqual(await reopened.trustedCasForKiosk("player"), []);
-      // Two distinct uploads compete for the final slot in this tenant's library.
+      assert.deepEqual(await reopened.listActiveTrustedCas(), [ca]);
+      await reopened.deleteTrustedCa(ca.id); assert.deepEqual(await reopened.listActiveTrustedCas(), []);
+      // Two concurrent uploads compete for the last active slot.
       await adapter.run(`INSERT INTO trusted_cas (id, name, pem, fingerprint_sha256, subject, not_before, not_after)
-        SELECT 'seed-' || n, ?, ?, md5(n::text) || md5(n::text), ?, ?, ? FROM generate_series(1, 127) n`,
+        SELECT 'seed-' || n, ?, ?, md5(n::text) || md5(n::text), ?,
+          CASE WHEN n <= 31 THEN ? ELSE '1999-01-01T00:00:00.000Z' END,
+          CASE WHEN n <= 31 THEN ? ELSE '2000-01-01T00:00:00.000Z' END
+        FROM generate_series(1, 126) n`,
         [ca.name, ca.pem, ca.subject, ca.not_before, ca.not_after]);
       const competing = await Promise.allSettled(["a", "b"].map(value => reopened.saveTrustedCa({ ...ca, id: value, fingerprint_sha256: value.repeat(64) })));
       assert.equal(competing.filter(result => result.status === "fulfilled").length, 1);
       assert.equal(competing.filter(result => result.status === "rejected").length, 1);
-      assert.equal((await reopened.listTrustedCas()).length, 128);
+      assert.equal((await reopened.listActiveTrustedCas()).length, 32);
+      assert.equal((await reopened.listTrustedCas()).length, 127);
+      const archive = { ...ca, id: "archived-fixture", fingerprint_sha256: "c".repeat(64), not_before: "1999-01-01T00:00:00.000Z", not_after: "2000-01-01T00:00:00.000Z" };
+      await adapter.run(`INSERT INTO trusted_cas (id, name, pem, fingerprint_sha256, subject, not_before, not_after)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`, [archive.id, archive.name, archive.pem, archive.fingerprint_sha256, archive.subject, archive.not_before, archive.not_after]);
+      await assert.rejects(() => reopened.saveTrustedCa({ ...archive, id: "over-cap", fingerprint_sha256: "d".repeat(64) }), /128/);
       const stored = (await reopened.listTrustedCas())[0]!;
       assert.equal((await reopened.saveTrustedCa({ ...stored, id: "duplicate-at-quota" })).id, stored.id);
 
@@ -209,20 +219,20 @@ test("PostgreSQL CA assignments and reports remain tenant-local and survive reop
 
 test("heartbeats provision and remove CAs without displays, layouts or a content bundle", async () => {
   for (const viewer of [false, true]) {
-    let assigned = [ca]; const reports: unknown[] = [];
+    let active = [ca]; const reports: unknown[] = [];
     const profile = { id: "player", name: "Player", enabled: true, capabilities: viewer ? ["android-viewer"] : ["linux"], managed_image: false };
     const app = new H3();
     app.use(event => { event.context.verifiedKiosk = { id: "player", key_hash: "authenticated-generation" }; event.context.kioskProfile = profile; });
     registerKioskRoutes(app, {
       getKioskById: async () => profile, touchKiosk: async () => {}, getSetupExtra: async () => null, listDisplaysForKiosk: async () => [],
-      trustedCasForKiosk: async (id: string) => { assert.equal(id, "player"); return assigned; },
+      listActiveTrustedCas: async () => active,
       reportTrustedCas: async (_id: string, report: unknown, keyHash: string) => { assert.equal(keyHash, "authenticated-generation"); reports.push(report); },
     } as never, {} as never, {} as never, {} as never, {} as never, {} as never, { publishTelemetry() {} } as never, "");
     const send = () => app.request("http://bf.test/api/kiosk/heartbeat", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ displays: [], trusted_ca_status: { revision: trustedCaRevision([]), state: "applied", message: "" } }) });
     const first = await send(); assert.equal(first.status, 200);
     assert.deepEqual(((await first.json()) as { trusted_cas: unknown }).trusted_cas, [{ pem: ca.pem, fingerprint_sha256: ca.fingerprint_sha256 }]);
-    assigned = [];
+    active = [];
     const removed = await send(); assert.equal(removed.status, 200);
     assert.deepEqual(((await removed.json()) as { trusted_cas: unknown }).trusted_cas, []);
     assert.equal(reports.length, 2);

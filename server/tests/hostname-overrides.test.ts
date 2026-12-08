@@ -85,7 +85,7 @@ test("heartbeat advertises and clears playback policies only for capable kiosks"
     });
     registerKioskRoutes(app, {
       getKioskById: async () => kiosk, updateKiosk: async () => {}, touchKiosk: async () => {}, getSetupExtra: async () => null,
-      listDisplaysForKiosk: async () => [], trustedCasForKiosk: async () => [],
+      listDisplaysForKiosk: async () => [], listActiveTrustedCas: async () => [],
       kioskHostnamePolicy: async (id: string) => {
         assert.equal(id, "player");
         return resolveHostnamePolicy(rules, []);

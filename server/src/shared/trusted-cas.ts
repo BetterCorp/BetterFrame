@@ -52,10 +52,9 @@ export function activeTrustedCas(cas: readonly TrustedCa[], now = Date.now()): T
   return cas.filter(ca => Date.parse(ca.not_before) <= now && now < Date.parse(ca.not_after));
 }
 
-export function trustedCaAssignment(value: unknown): string[] {
-  const ids = value == null || value === "" ? [] : Array.isArray(value) ? value : [value];
-  if (ids.length > MAX_TRUSTED_CAS || ids.some(id => typeof id !== "string" || !/^[a-zA-Z0-9-]{1,128}$/.test(id))) {
-    throw new Error("Select at most 32 valid CA certificates");
-  }
-  return [...new Set(ids as string[])].sort();
+/** An oversized legacy library cannot be applied by existing kiosks. Omit
+ * that policy and preserve their last applied trust until the tenant reduces it. */
+export function trustedCaPolicy(cas: readonly TrustedCa[]): BundleTrustedCa[] | undefined {
+  if (cas.length > MAX_TRUSTED_CAS) return undefined;
+  return cas.map(({ pem, fingerprint_sha256 }) => ({ pem, fingerprint_sha256 }));
 }

@@ -194,6 +194,7 @@ thread_local! {
 }
 
 const APP_ID: &str = "cloud.betterportal.frame";
+const PAIRING_CODE_FONT_SIZE_PX: u32 = 72;
 const BETTERFRAME_LOGO_PNG: &[u8] = include_bytes!("../../../assets/betterframe-logo-dark.png");
 const BETTERFRAME_MARK_PNG: &[u8] = include_bytes!("../../../assets/betterframe-mark.png");
 
@@ -1722,7 +1723,9 @@ fn show_pairing_code(window: &ApplicationWindow, code: &str, status: &str) {
     code_label.set_widget_name("betterframe-pairing-code");
     add_css(
         &code_label,
-        ".code { font-size: 72px; color: #fff; font-weight: 700; letter-spacing: 12px; font-family: monospace; }",
+        &format!(
+            ".code {{ font-size: {PAIRING_CODE_FONT_SIZE_PX}px; color: #fff; font-weight: 700; letter-spacing: 12px; font-family: monospace; }}"
+        ),
     );
     code_label.add_css_class("code");
 

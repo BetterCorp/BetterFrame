@@ -203,7 +203,7 @@ fn linux_hostname_routing_regression() {
     use gstreamer::prelude::*;
     use std::{io::{Read, Write}, net::TcpListener, sync::mpsc};
 
-    gtk::init().unwrap();
+    gtk4::init().unwrap();
     gstreamer::init().unwrap();
     let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = fixture.local_addr().unwrap().port();
@@ -243,7 +243,7 @@ fn linux_hostname_routing_regression() {
     crate::desktop_hostnames::apply(&policy, "https://coordinator.example", true).unwrap();
 
     let web = create(&WebPermissions::default(), true);
-    let window = gtk::Window::builder().child(&web).build();
+    let window = gtk4::Window::builder().child(&web).build();
     window.present();
     web.load_uri(&format!("http://bf-web-fixture.invalid:{port}/mapped"));
     let source = gstreamer::ElementFactory::make("rtspsrc")

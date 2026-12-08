@@ -561,6 +561,7 @@ fn windows_hostname_routing_regression() {
             "id":"display","physical_index":report.index,"name":report.name,"width_px":1280,"height_px":720,
             "idle_timeout_seconds":0,"sleep_timeout_seconds":0,"layouts":[{
                 "id":"layout","name":"Routing","grid_cols":1,"grid_rows":1,"is_default":true,
+                "priority":"normal","resets_idle_timer":false,
                 "cells":[{"view_id":"mapped","row":0,"col":0,"row_span":1,"col_span":1,"content_type":"web",
                     "web_url":format!("http://betterframe-native-fixture.invalid:{port}/scoped-hostname")}]
             }]

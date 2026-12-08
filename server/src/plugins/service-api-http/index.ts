@@ -31,7 +31,7 @@ import { acknowledgeIoBox, bindIoBoxProvisioning, claimIoBox } from "../../share
 import { initiatePairing, claimPairing, acknowledgePairing, PAIR_POLL_AFTER_MS, secretHash } from "../../shared/pairing.js";
 import { BundleGenerationError, generateBundle } from "../../shared/bundle.js";
 import { initNoderedBridge, type NoderedBridge } from "../../shared/nodered-bridge.js";
-import { initFirmware, type FirmwareApi } from "../../shared/firmware.js";
+import { firmwareDownload, initFirmware, type FirmwareApi } from "../../shared/firmware.js";
 import { initOsUpdates, type OsUpdateApi } from "../../shared/os-updates.js";
 import { createRateLimiter } from "../../shared/rate-limit.js";
 import { initMqttBridge, type MqttBridge } from "../../shared/mqtt-bridge.js";
@@ -594,14 +594,7 @@ function registerPairingRoutes(
     }
 
     const buf = await firmware.readBlob(release.artifact_path, release.sha256);
-    return new Response(buf, {
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-length": String(buf.length),
-        "x-bf-sha256": release.sha256,
-        "x-bf-signature": release.signature,
-      },
-    });
+    return firmwareDownload(buf, release, getRequestHeader(event, "range"));
   });
 
   // Public stable-channel OS bootstrap. RAUC verifies the bundle signature
@@ -1721,16 +1714,7 @@ export function registerKioskRoutes(
     }
 
     const buf = await firmware.readBlob(release.artifact_path, release.sha256);
-    return new Response(buf, {
-      status: 200,
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-length": String(buf.length),
-        "x-bf-sha256": release.sha256,
-        "x-bf-signature": release.signature,
-        "x-bf-version": release.version,
-      },
-    });
+    return firmwareDownload(buf, release, getRequestHeader(event, "range"), true);
   });
 
   /**

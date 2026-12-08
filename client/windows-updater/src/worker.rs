@@ -232,9 +232,11 @@ fn tick() -> Result<u64, Failure> {
     }
     os::validate_msi(&previous_path, &previous.version)?;
     let candidate_path = os::root().join("candidate.msi");
-    download(&client, &identity, &candidate, &candidate_path, key, |bytes| {
-        progress.download("Downloading BetterFrame update", bytes, candidate.size_bytes);
-    })?;
+    if verify_file(&candidate_path, &candidate, key).is_err() {
+        download(&client, &identity, &candidate, &candidate_path, key, |bytes| {
+            progress.download("Downloading BetterFrame update", bytes, candidate.size_bytes);
+        })?;
+    }
     progress.set("Verifying BetterFrame update");
     os::validate_msi(&candidate_path, &candidate.version)?;
     // Recheck after download: a canceled rollout, changed pin/window, or yanked

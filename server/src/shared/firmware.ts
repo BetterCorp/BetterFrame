@@ -28,6 +28,8 @@ import {
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile, readFile, unlink, rename, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { FIRMWARE_TARGET_WINDOWS } from "./firmware-targets.js";
+import type { FirmwareRelease } from "./types.js";
 
 export interface FirmwareKeyPair {
   privateKey: KeyObject;
@@ -193,6 +195,39 @@ export function verifyDetached(
     pub,
     Buffer.from(signature, "base64url"),
   );
+}
+
+/** Serve verified app bytes. Windows supports resuming an incomplete MSI. */
+export function firmwareDownload(
+  bytes: Buffer,
+  release: FirmwareRelease,
+  range: string | undefined,
+  includeVersion = false,
+): Response {
+  const size = bytes.length;
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "content-length": String(size),
+    "x-bf-sha256": release.sha256,
+    "x-bf-signature": release.signature,
+  });
+  if (includeVersion) headers.set("x-bf-version", release.version);
+  if (release.arch === FIRMWARE_TARGET_WINDOWS) {
+    headers.set("accept-ranges", "bytes");
+    if (range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      const start = Number(match?.[1]);
+      const requestedEnd = match?.[2] ? Number(match[2]) : size - 1;
+      const end = Math.min(requestedEnd, size - 1);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(requestedEnd) || start > end) {
+        return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+      }
+      headers.set("content-range", `bytes ${start}-${end}/${size}`);
+      headers.set("content-length", String(end - start + 1));
+      return new Response(bytes.subarray(start, end + 1), { status: 206, headers });
+    }
+  }
+  return new Response(bytes, { headers });
 }
 
 // path helper export so admin routes can serve relative paths cleanly

@@ -51,8 +51,9 @@ Before updating, the service fetches and verifies the full installer for the
 currently installed version. If BF cannot supply it, the update is deferred;
 Windows Installer's stripped LocalPackage cache is not used as a rollback source.
 Retain previously published Windows releases on BF. Each installer download
-can take up to 30 minutes. Windows kiosks show download progress at the lower
-left of the display while the desktop renderer is open.
+can take up to 30 minutes per request. Interrupted transfers resume from the
+saved byte offset when BF supports range requests. Windows kiosks show download
+progress at the lower left of the display while the desktop renderer is open.
 
 The service stages installers, attempt history and an atomic recovery journal in
 `<installation directory>\updates`, restricted to SYSTEM and administrators. A

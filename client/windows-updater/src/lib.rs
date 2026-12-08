@@ -3,7 +3,11 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use betterframe_client_core::{update_policy::Policy, version::is_version_upgrade};
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use ed25519_dalek::{Signature, VerifyingKey, pkcs8::DecodePublicKey};
-use reqwest::blocking::{Client, Response};
+use reqwest::{
+    StatusCode,
+    blocking::{Client, Response},
+    header::{CONTENT_RANGE, RANGE},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -256,13 +260,41 @@ pub fn download(
     public_key: &str,
     mut progress: impl FnMut(u64),
 ) -> Result<(), Failure> {
-    progress(0);
+    let staged = path.with_extension("part");
+    let staged_hash = path.with_extension("part-sha");
+    let saved_hash = fs::read(&staged_hash)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
+    if saved_hash.as_deref() != Some(info.sha256.as_str()) {
+        remove_partial(&staged)?;
+        save(&staged_hash, &info.sha256)?;
+    }
+
+    let mut offset = match fs::metadata(&staged) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error.to_string().into()),
+    };
+    if offset == info.size_bytes && verify_file(&staged, info, public_key).is_ok() {
+        replace(&staged, path)?;
+        let _ = remove_partial(&staged_hash);
+        return Ok(());
+    }
+    if offset >= info.size_bytes {
+        remove_partial(&staged)?;
+        offset = 0;
+    }
+    progress(offset);
+
     let public = format!("/api/firmware/public/download/{}", info.release_id);
     let authenticated = format!("/api/kiosk/firmware/download/{}", info.release_id);
     let send = |route: &str, key: Option<&str>| -> Result<Response, Failure> {
         let mut request = client
             .get(endpoint(&identity.server_url, route)?)
             .timeout(MSI_DOWNLOAD_TIMEOUT);
+        if offset > 0 {
+            request = request.header(RANGE, format!("bytes={offset}-"));
+        }
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
@@ -278,41 +310,66 @@ pub fn download(
     } else {
         send(&public, None)?
     };
-    if response.status().as_u16() == 429 {
-        return Err(deferred(&response));
-    }
-    if !response.status().is_success() {
-        return Err(Failure::Other(format!(
-            "BF download HTTP {}",
-            response.status()
-        )));
-    }
-    let staged = path.with_extension("part");
-    let result = (|| -> Result<(), String> {
-        let mut file = fs::File::create(&staged).map_err(|e| e.to_string())?;
-        let mut reader = response.take(info.size_bytes.min(MAX_BYTES) + 1);
-        let mut buffer = [0; 64 * 1024];
-        let mut size = 0;
-        loop {
-            let count = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-            if count == 0 {
-                break;
+
+    match response.status() {
+        StatusCode::TOO_MANY_REQUESTS => return Err(deferred(&response)),
+        StatusCode::OK => {
+            // An older BF server may ignore Range and send the full package.
+            if offset > 0 {
+                offset = 0;
+                progress(0);
             }
-            file.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
-            size += count as u64;
-            progress(size);
         }
-        file.sync_all().map_err(|e| e.to_string())?;
-        if size != info.size_bytes {
-            return Err("MSI body size mismatch".into());
+        StatusCode::PARTIAL_CONTENT if offset > 0 => {
+            let expected = format!("bytes {offset}-{}/{}", info.size_bytes - 1, info.size_bytes);
+            if response.headers().get(CONTENT_RANGE).and_then(|value| value.to_str().ok())
+                != Some(expected.as_str())
+            {
+                return Err("BF returned an unexpected MSI download range".to_string().into());
+            }
         }
-        verify_file(&staged, info, public_key)?;
-        replace(&staged, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&staged);
+        status => return Err(format!("BF download HTTP {status}").into()),
     }
-    result.map_err(Failure::Other)
+
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(offset > 0)
+        .truncate(offset == 0)
+        .open(&staged)
+        .map_err(|error| error.to_string())?;
+    let mut reader = response.take(info.size_bytes - offset + 1);
+    let mut buffer = [0; 64 * 1024];
+    let mut size = offset;
+    loop {
+        let count = reader.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        file.write_all(&buffer[..count]).map_err(|error| error.to_string())?;
+        size += count as u64;
+        progress(size);
+    }
+    file.sync_all().map_err(|error| error.to_string())?;
+    drop(file);
+    if size < info.size_bytes {
+        return Err("MSI download ended before the complete file arrived".to_string().into());
+    }
+    if let Err(error) = verify_file(&staged, info, public_key) {
+        remove_partial(&staged)?;
+        return Err(error.into());
+    }
+    replace(&staged, path)?;
+    let _ = remove_partial(&staged_hash);
+    Ok(())
+}
+
+fn remove_partial(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
@@ -591,9 +648,12 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn truncated_downloads_never_replace_a_verified_artifact() {
+    fn interrupted_download_resumes_without_replacing_the_installable_artifact_early() {
         let (artifact, key) = fixture(b"package");
-        let (origin, thread) = server(vec![("200 OK", "short".into())]);
+        let (origin, thread) = server(vec![
+            ("200 OK", "pack".into()),
+            ("206 Partial Content\r\nContent-Range: bytes 4-6/7", "age".into()),
+        ]);
         let identity = Identity {
             server_url: origin,
             kiosk_key: None,
@@ -604,8 +664,17 @@ mod tests {
         fs::write(&path, b"existing").unwrap();
         assert!(download(&client().unwrap(), &identity, &artifact, &path, &key, |_| {}).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"existing");
+        assert_eq!(fs::read(path.with_extension("part")).unwrap(), b"pack");
+
+        let mut first_progress = None;
+        download(&client().unwrap(), &identity, &artifact, &path, &key, |bytes| {
+            first_progress.get_or_insert(bytes);
+        }).unwrap();
+        assert_eq!(first_progress, Some(4));
+        assert_eq!(fs::read(&path).unwrap(), b"package");
         assert!(!path.with_extension("part").exists());
-        thread.join().unwrap();
+        let requests = thread.join().unwrap();
+        assert!(requests[1].to_lowercase().contains("range: bytes=4-"));
         fs::remove_dir_all(root).unwrap();
     }
 }

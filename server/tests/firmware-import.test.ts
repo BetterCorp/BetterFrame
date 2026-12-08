@@ -4,12 +4,13 @@ import test from "node:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initFirmware } from "../src/shared/firmware.js";
+import { firmwareDownload, initFirmware } from "../src/shared/firmware.js";
 import { H3 } from "h3";
 import { initDb } from "../src/shared/db/init.js";
 import { PgAdapter } from "../src/shared/db/pg-adapter.js";
 import { Repository } from "../src/shared/db/repository.js";
 import { registerFirmwareRoutes } from "../src/plugins/service-admin-http/routes-firmware.js";
+import type { FirmwareRelease } from "../src/shared/types.js";
 import type { AdminDeps } from "../src/plugins/service-admin-http/index.js";
 import { createWindowsPush, windowsPushRequest, windowsUpdatePolicy } from "../src/shared/windows-updates.js";
 
@@ -91,4 +92,36 @@ test("firmware HTTP imports safely retry, reject conflicts and serialize concurr
     await admin.exec(`DROP DATABASE "${dbName}" WITH (FORCE)`);
     await admin.close();
   }
+});
+
+test("Windows firmware resumes from a verified byte range and other targets still receive a full artifact", async () => {
+  const bytes = Buffer.from("signed MSI bytes");
+  const release: FirmwareRelease = {
+    id: "fixture", version: "1.0.13", channel: "dev", arch: "windows-x64",
+    artifact_path: "fixture", size_bytes: bytes.length, sha256: "fixture-digest",
+    signature: "fixture-signature", release_notes: null, uploaded_at: "",
+    uploaded_by: null, yanked_at: null,
+  };
+  const full = firmwareDownload(bytes, release, undefined);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get("accept-ranges"), "bytes");
+  assert.equal(await full.text(), "signed MSI bytes");
+
+  const partial = firmwareDownload(bytes, release, "bytes=7-", true);
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("content-range"), "bytes 7-15/16");
+  assert.equal(partial.headers.get("content-length"), "9");
+  assert.equal(partial.headers.get("x-bf-sha256"), release.sha256);
+  assert.equal(partial.headers.get("x-bf-signature"), release.signature);
+  assert.equal(partial.headers.get("x-bf-version"), release.version);
+  assert.equal(await partial.text(), "MSI bytes");
+
+  for (const range of ["bytes=16-", "bytes=10-3", "bytes=-0", "bytes=0-1,4-5"]) {
+    const invalid = firmwareDownload(bytes, release, range);
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get("content-range"), "bytes */16");
+  }
+  const linux = firmwareDownload(bytes, { ...release, arch: "betterframe-pc-x86_64" }, "bytes=7-");
+  assert.equal(linux.status, 200);
+  assert.equal(await linux.text(), "signed MSI bytes");
 });

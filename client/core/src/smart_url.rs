@@ -5,8 +5,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use url::{Position, Url};
 
-/// Browsers for the same entity retain login state across layouts. Legacy
-/// inline cells and overlays use their own placement as the storage owner.
+/// An entity retains its login state within a display layout. Legacy inline
+/// cells and overlays use their own placement as the storage owner.
 pub fn browser_profile(scope: &[&str], placement: &[&str], cell: Option<&BundleCell>) -> String {
     let owner = match cell.and_then(|cell| cell.entity_id.as_deref()) {
         Some(id) => serde_json::json!(["entity", id]),
@@ -366,6 +366,26 @@ mod tests {
         ));
         assert!(!login_url_matches(&format!("{root}/other/auth"), "/auth"));
         assert!(!login_url_matches(&format!("{root}/auth"), ""));
+    }
+
+    #[test]
+    fn profile_scopes_distinguish_entities_layouts_and_signage_screens() {
+        let cell: crate::bundle::BundleCell = serde_json::from_value(serde_json::json!({
+            "row":0,"col":0,"row_span":1,"col_span":1,"content_type":"web",
+            "web_url":"https://player.ablesign.tv","entity_id":"one","local_storage":{"screenId":"screen/1"}
+        })).unwrap();
+        let same_layout = ["coordinator", "tenant", "kiosk", "display", "layout"];
+        let other_layout = ["coordinator", "tenant", "kiosk", "display", "different"];
+        let original = browser_profile(&same_layout, &["first"], Some(&cell));
+        assert_eq!(original, browser_profile(&same_layout, &["same entity repeated"], Some(&cell)));
+        assert_ne!(original, browser_profile(&other_layout, &["first"], Some(&cell)));
+        let mut edited = cell.clone();
+        edited.entity_id = Some("two".into());
+        assert_ne!(original, browser_profile(&same_layout, &["first"], Some(&edited)));
+        assert_ne!(web_cell_key("display", "layout", &cell), web_cell_key("display", "layout", &edited));
+        edited.entity_id = cell.entity_id.clone();
+        edited.local_storage.as_mut().unwrap().insert("screenId".into(), "screen1".into());
+        assert_ne!(original, browser_profile(&same_layout, &["first"], Some(&edited)));
     }
 
     #[test]

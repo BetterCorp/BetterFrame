@@ -11,18 +11,23 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Profile, ICoreWebView2Profile2, ICoreWebView2_13,
 };
 use windows::core::Interface;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F5};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows_sys::Win32::System::SystemServices::APPCOMMAND_BROWSER_REFRESH;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_BROWSER_REFRESH, VK_CONTROL, VK_F5};
+use windows_sys::Win32::UI::WindowsAndMessaging::{FAPPCOMMAND_MASK, PostMessageW, WM_APP, WM_APPCOMMAND};
 
-pub(super) const RESET_WEB_LAYOUT: u32 = WM_APP + 73;
+const RESET_WEB_LAYOUT: u32 = WM_APP + 73;
+const WEB_LAYOUT_RESET_FINISHED: u32 = WM_APP + 74;
 const RETRY_RESET_TIMER: usize = 2;
 
 thread_local! {
     static WEB_LAYOUT_RESETS: RefCell<HashMap<(HWND, String), bool>> = RefCell::new(HashMap::new());
+    static RESET_CONTROLLERS: RefCell<HashMap<(HWND, String), Vec<WebView>>> = RefCell::new(HashMap::new());
+    static FINISHED_RESETS: RefCell<Vec<((HWND, String), bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn is_refresh_key(key: u32) -> bool {
-    key == u32::from(VK_F5) || (key == 0x52 && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0)
+    key == u32::from(VK_F5) || key == u32::from(VK_BROWSER_REFRESH)
+        || (key == 0x52 && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0)
 }
 
 pub(super) fn run_app() -> Result<(), String> {
@@ -178,6 +183,14 @@ pub(super) unsafe extern "system" fn window_proc(
             reset_layout_browser_data(hwnd);
             0
         }
+        WEB_LAYOUT_RESET_FINISHED => {
+            finish_layout_browser_reset(hwnd);
+            0
+        }
+        WM_APPCOMMAND if (u32::from(hiword(lparam as usize)) & !FAPPCOMMAND_MASK) == APPCOMMAND_BROWSER_REFRESH => {
+            unsafe { PostMessageW(hwnd, RESET_WEB_LAYOUT, 0, 0); }
+            1
+        }
         WM_KEYDOWN if is_refresh_key(wparam as u32) => {
             if lparam & (1 << 30) == 0 {
                 unsafe { PostMessageW(hwnd, RESET_WEB_LAYOUT, 0, 0); }
@@ -232,6 +245,8 @@ pub(super) unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             WEB_LAYOUT_RESETS.with(|resets| resets.borrow_mut().retain(|(owner, _), _| *owner != hwnd));
+            RESET_CONTROLLERS.with(|views| views.borrow_mut().retain(|(owner, _), _| *owner != hwnd));
+            FINISHED_RESETS.with(|finished| finished.borrow_mut().retain(|((owner, _), _)| *owner != hwnd));
             remove_camera_pipelines(hwnd);
             remove_webviews(hwnd);
             if let Some(windows) = WINDOWS.get() { windows.lock().unwrap().remove(&hwnd); }
@@ -407,6 +422,12 @@ pub(super) fn sync_webviews(
 ) {
     let display = resolved_display_id(hwnd).unwrap_or_default();
     if WEB_LAYOUT_RESETS.with(|resets| resets.borrow().contains_key(&(hwnd, layout.id.clone()))) {
+        let prefix = format!("{hwnd}:");
+        WEBVIEWS.with(|views| {
+            for (key, entry) in views.borrow_mut().iter_mut() {
+                if key.starts_with(&prefix) { entry.show(false); }
+            }
+        });
         return;
     }
     let cols = layout.grid_cols.max(1) as i32;
@@ -681,7 +702,7 @@ fn watch_browser_refresh_key(hwnd: HWND, view: &WebView) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn dormant_browser_profile(hwnd: HWND, name: &str) -> Result<ICoreWebView2Profile, String> {
+fn reset_browser_controller(hwnd: HWND, name: &str) -> Result<WebView, String> {
     WEB_CONTEXT.with(|context| {
         let mut context = context.try_borrow_mut().map_err(|_| "WebView2 is busy starting".to_string())?;
         let view = WebViewBuilder::new_with_web_context(&mut context)
@@ -691,7 +712,7 @@ fn dormant_browser_profile(hwnd: HWND, name: &str) -> Result<ICoreWebView2Profil
             .build_as_child(&NativeWindowHandle(hwnd))
             .map_err(|error| error.to_string())?;
         verify_browser_profile(&view, name)?;
-        browser_profile(&view)
+        Ok(view)
     })
 }
 
@@ -716,51 +737,42 @@ fn reset_layout_browser_data(hwnd: HWND) {
     if WEB_LAYOUT_RESETS.with(|resets| resets.borrow_mut().insert(scope.clone(), false)) == Some(false) {
         return;
     }
-    let mut profiles = WEBVIEWS.with(|views| {
-        let mut views = views.borrow_mut();
-        let prefix = format!("{hwnd}:");
-        let mut profiles = HashMap::new();
-        views.retain(|key, entry| {
-            if !key.starts_with(&prefix) || entry.layout != layout.id { return true; }
-            if let Ok(profile) = browser_profile(entry) {
-                if let Ok(name) = browser_profile_name(&profile) {
-                    profiles.insert(name, profile);
-                }
-            }
-            false
-        });
-        profiles
+    let prefix = format!("{hwnd}:");
+    WEBVIEWS.with(|views| {
+        views.borrow_mut().retain(|key, entry| !key.starts_with(&prefix) || entry.layout != layout.id);
     });
+    RESET_CONTROLLERS.with(|holders| holders.borrow_mut().insert(scope.clone(), Vec::new()));
     unsafe { InvalidateRect(hwnd, null(), 1); }
     let remaining = std::rc::Rc::new(std::cell::Cell::new(profile_names.len()));
     let failure = std::rc::Rc::new(std::cell::Cell::new(false));
     for name in profile_names {
-        let result = profiles.remove(&name).map_or_else(|| dormant_browser_profile(hwnd, &name), Ok);
         let scope = scope.clone();
+        let finished_scope = scope.clone();
         let remaining = remaining.clone();
         let failure = failure.clone();
         let complete = move |success: bool| {
             if !success { failure.set(true); }
             remaining.set(remaining.get() - 1);
-            if remaining.get() == 0 {
-                WEB_LAYOUT_RESETS.with(|resets| {
-                    let mut resets = resets.borrow_mut();
-                    if !resets.contains_key(&scope) { return; }
-                    if failure.get() {
-                        resets.insert(scope.clone(), true);
-                        warn!("Windows browser data clear failed; press F5 to retry");
-                    } else {
-                        resets.remove(&scope);
-                    }
-                    unsafe { InvalidateRect(hwnd, null(), 1); }
-                });
+            if remaining.get() == 0 && WEB_LAYOUT_RESETS.with(|resets| resets.borrow().contains_key(&finished_scope)) {
+                FINISHED_RESETS.with(|finished| finished.borrow_mut().push((finished_scope.clone(), !failure.get())));
+                unsafe { PostMessageW(hwnd, WEB_LAYOUT_RESET_FINISHED, 0, 0); }
             }
         };
         let completion = complete.clone();
-        let started = result.and_then(|profile| {
-            let profile = profile.cast::<ICoreWebView2Profile2>().map_err(|error| error.to_string())?;
-            let handler = webview2_com::ClearBrowsingDataCompletedHandler::create(Box::new(move |error| {
-                completion(error.is_ok());
+        let started = reset_browser_controller(hwnd, &name).and_then(|view| {
+            let profile = browser_profile(&view)?
+                .cast::<ICoreWebView2Profile2>().map_err(|error| error.to_string())?;
+            // WebView2 needs a live controller in this profile until clearing
+            // finishes. A blank controller keeps the browser alive without
+            // allowing the old page to repopulate the data being cleared.
+            RESET_CONTROLLERS.with(|holders| {
+                holders.borrow_mut().get_mut(&scope)
+                    .ok_or("Display closed while clearing its browser data")?.push(view);
+                Ok::<_, &str>(())
+            })?;
+            let handler = webview2_com::ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                if let Err(error) = &result { warn!("Windows browser data clear failed: {error}"); }
+                completion(result.is_ok());
                 Ok(())
             }));
             unsafe { profile.ClearBrowsingDataAll(&handler) }.map_err(|error| error.to_string())
@@ -770,6 +782,23 @@ fn reset_layout_browser_data(hwnd: HWND) {
             complete(false);
         }
     }
+}
+
+fn finish_layout_browser_reset(hwnd: HWND) {
+    let (matches, other): (Vec<_>, Vec<_>) = FINISHED_RESETS.with(|finished| {
+        std::mem::take(&mut *finished.borrow_mut()).into_iter()
+            .partition(|((owner, _), _)| *owner == hwnd)
+    });
+    FINISHED_RESETS.with(|finished| *finished.borrow_mut() = other);
+    for (scope, success) in matches {
+        let controllers = RESET_CONTROLLERS.with(|holders| holders.borrow_mut().remove(&scope));
+        drop(controllers);
+        WEB_LAYOUT_RESETS.with(|resets| {
+            if success { resets.borrow_mut().remove(&scope); }
+            else { resets.borrow_mut().insert(scope, true); }
+        });
+    }
+    unsafe { InvalidateRect(hwnd, null(), 1); }
 }
 
 pub(super) fn web_rect(rect: RECT) -> WebRect {

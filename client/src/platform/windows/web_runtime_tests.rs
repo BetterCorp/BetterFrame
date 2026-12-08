@@ -584,6 +584,7 @@ fn windows_hostname_routing_regression() {
 #[ignore = "requires an interactive Windows desktop and WebView2"]
 fn windows_entity_storage_and_layout_reset_regression() {
     gstreamer::init().unwrap();
+    let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).try_init();
     let fixture = crate::web_profile_fixture::Fixture::new();
     let directory = std::env::temp_dir().join(format!("bf-profile-regression-{}", std::process::id()));
     unsafe {
@@ -617,7 +618,7 @@ fn windows_entity_storage_and_layout_reset_regression() {
         renderer::reconcile_windows().unwrap();
     };
     select("layout-0");
-    wait(|| fixture.received("ready", 0..4, 1));
+    wait(|| fixture.received("ready", 0..4, 1) && fixture.received("auto-auth", 0..4, 1));
     WEBVIEWS.with(|views| {
         for entry in views.borrow().values().filter(|entry| entry.layout == "layout-0") {
             entry.evaluate_script("window.report('verified')").unwrap();
@@ -626,9 +627,10 @@ fn windows_entity_storage_and_layout_reset_regression() {
     wait(|| fixture.received("verified", 0..4, 1));
     fixture.assert_samples("verified", 0..4, 0, false);
     unsafe {
-        renderer::window_proc(hwnd, renderer::RESET_WEB_LAYOUT, 0, 0);
+        use windows_sys::Win32::UI::{Input::KeyboardAndMouse::VK_F5, WindowsAndMessaging::WM_KEYDOWN};
+        renderer::window_proc(hwnd, WM_KEYDOWN, VK_F5 as usize, 0);
     }
-    wait(|| fixture.received("ready", 0..4, 2));
+    wait(|| fixture.received("ready", 0..4, 2) && fixture.received("auto-auth", 0..4, 2));
     fixture.assert_samples("before", 0..4, 1, true);
     select("layout-1");
     WEBVIEWS.with(|views| {

@@ -230,7 +230,10 @@ class MainActivity : Activity(), ViewerSession.Listener {
                     }.setNegativeButton(getString(R.string.close), null).create().let(::showContentDialog)
             }
         }
-        actions += getString(R.string.refresh) to { session.refresh() }
+        actions += getString(R.string.refresh) to {
+            resetLayoutBrowserData()
+            session.refresh()
+        }
         if (plan?.optString("displayId")?.isNotBlank() == true) actions += getString(R.string.standby) to { session.setStandby(true) }
         actions += getString(R.string.power_and_kiosk) to { showPowerSettings() }
         actions += getString(R.string.settings) to { showSettings() }
@@ -625,6 +628,7 @@ class MainActivity : Activity(), ViewerSession.Listener {
         if (::session.isInitialized && event.action == android.view.KeyEvent.ACTION_DOWN) session.recordActivity()
         // Keep the kiosk menu reachable when an interactive WebView owns keyboard focus.
         val refresh = event.keyCode == android.view.KeyEvent.KEYCODE_F5 ||
+            event.keyCode == android.view.KeyEvent.KEYCODE_REFRESH ||
             (event.keyCode == android.view.KeyEvent.KEYCODE_R && event.isCtrlPressed)
         if (refresh && displayVisible && plan?.has("error") == false) {
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) resetLayoutBrowserData()

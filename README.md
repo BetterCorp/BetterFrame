@@ -276,6 +276,19 @@ and camera streams still require their own network connections.
 For enrollment retries, replacement devices, or credential recovery, follow
 [pairing and recovery](docs/pairing-recovery.md).
 
+### Browser sessions and layout refresh
+
+Web entities use separate browser profiles within each display layout, including
+entities that load the same website. An upgrade from a shared browser profile
+starts with new profiles, so sites may need to sign in again.
+
+With a layout focused, press **F5**, **Ctrl+R**, or the browser **Refresh** key
+to clear its browser sessions
+and reopen its web views at their assigned URLs. Configured desktop login and
+on-load actions run again. Other layouts keep their browser sessions and
+cameras keep playing. On Android, web playback needs a WebView provider that supports
+multiple profiles.
+
 ## App and OS updates
 
 | Update type | What changes | Restart behavior |

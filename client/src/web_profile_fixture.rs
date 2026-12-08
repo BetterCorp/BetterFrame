@@ -111,6 +111,10 @@ window.report = async (phase) => {
                             cookie,
                         });
                     }
+                    ["auto-auth", entity] => records.lock().unwrap().push(Sample {
+                        phase: "auto-auth".into(), entity: entity.parse().unwrap(),
+                        storage: Vec::new(), cookie,
+                    }),
                     ["error"] => eprintln!("fixture browser error: {target}"),
                     _ => (),
                 }
@@ -128,6 +132,9 @@ window.report = async (phase) => {
                 "view_id":format!("slot-{slot}"), "entity_id":format!("entity-{}", slot % 4),
                 "row":0,"col":slot % 4,"row_span":1,"col_span":1,
                 "content_type":"web","web_url":format!("{}/page/{slot}", self.origin),
+                "smart_url":{"login_detect_url":"/page","session_check_interval_ms":0,"steps":[
+                    {"type":"javascript","script":format!("await fetch('/auto-auth/{slot}')")}
+                ]},
             })).collect();
             json!({"id":format!("layout-{layout}"),"name":"Storage fixture","grid_cols":4,
                 "grid_rows":1,"is_default":layout == 0,"priority":"normal","resets_idle_timer":false,"cells":cells})

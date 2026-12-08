@@ -2115,20 +2115,23 @@ fn render_bundle_with_monitors(
                 let input = gtk::EventControllerLegacy::new();
                 input.set_propagation_phase(gtk::PropagationPhase::Capture);
                 let id = bd.id.clone();
-                let refresh_held = Cell::new(false);
+                let refresh_held = std::rc::Rc::new(Cell::new(false));
+                let focus_refresh_held = refresh_held.clone();
+                w.connect_is_active_notify(move |window| {
+                    if !window.is_active() { focus_refresh_held.set(false); }
+                });
                 input.connect_event(move |_, event| {
                     if let Some(key) = event.downcast_ref::<gtk::gdk::KeyEvent>() {
                         let value = key.keyval();
-                        let refresh = value == gtk::gdk::Key::F5
-                            || ((value == gtk::gdk::Key::r || value == gtk::gdk::Key::R)
-                                && event.modifier_state().contains(gtk::gdk::ModifierType::CONTROL_MASK));
-                        if refresh || (refresh_held.get() && event.event_type() == gtk::gdk::EventType::KeyRelease
-                            && matches!(value, gtk::gdk::Key::F5 | gtk::gdk::Key::r | gtk::gdk::Key::R))
+                        let refresh_key = matches!(value, gtk::gdk::Key::F5 | gtk::gdk::Key::Refresh | gtk::gdk::Key::Reload);
+                        let letter_r = matches!(value, gtk::gdk::Key::r | gtk::gdk::Key::R);
+                        let refresh = refresh_key || (letter_r && event.modifier_state().contains(gtk::gdk::ModifierType::CONTROL_MASK));
+                        if refresh || (refresh_held.get() && letter_r && event.event_type() == gtk::gdk::EventType::KeyRelease)
                         {
                             if event.event_type() == gtk::gdk::EventType::KeyRelease {
                                 refresh_held.set(false);
                             } else if event.event_type() == gtk::gdk::EventType::KeyPress && !refresh_held.replace(true) {
-                                if !identify_displays::is_active() {
+                                if !identify_displays::is_active() && !is_terminal_overlay_active() {
                                     if DISPLAYS.with(|ds| ds.borrow().get(&id).is_some_and(|st| st.is_asleep)) {
                                         wake_display(Some(&id));
                                     }
@@ -5926,6 +5929,7 @@ fn linux_entity_storage_and_layout_reset_regression() {
         });
     };
     wait("ready", 0..4, 1);
+    wait("auto-auth", 0..4, 1);
     report("layout-0", "verified");
     wait("verified", 0..4, 1);
     fixture.assert_samples("verified", 0..4, 0, false);
@@ -5934,6 +5938,7 @@ fn linux_entity_storage_and_layout_reset_regression() {
     render_layout_inner("display", "layout-0", false);
     reset_layout_browser_data("display");
     wait("ready", 0..4, 2);
+    wait("auto-auth", 0..4, 2);
     fixture.assert_samples("before", 0..4, 1, true);
     render_layout_inner("display", "layout-1", false);
     report("layout-1", "other-layout");

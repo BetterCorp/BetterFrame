@@ -1,0 +1,21 @@
+name: Hostname override Windows probe
+
+on:
+  push:
+    branches:
+      - feat/kiosk-hostname-overrides
+    paths:
+      - .github/workflows/hostname-overrides-probe.yml
+      - scripts/webview2-hostname-probe/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  webview2:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - run: dotnet run --project scripts/webview2-hostname-probe/HostnameProbe.csproj

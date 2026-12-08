@@ -41,6 +41,7 @@ pub(super) fn run_app() -> Result<(), String> {
             0, 0, 0, 0, 0, HWND_MESSAGE, 0, hinstance, null_mut());
         if controller == 0 { return Err("CreateWindowExW controller failed".into()); }
         if SetTimer(controller, 1, 200, None) == 0 { return Err("SetTimer failed".into()); }
+        let _idle_input = layout_idle::Input::install();
         reconcile_windows()?;
 
         let mut msg: MSG = std::mem::zeroed();
@@ -90,6 +91,7 @@ pub(super) fn reconcile_windows() -> Result<(), String> {
                 display_id: resolve_bundle_display(bundle.as_ref(), &display.report.name, display.report.index)
                     .map(|d| d.id.clone()).unwrap_or_else(|| display.report.name.clone()),
                 display_name: display.report.name.clone(), display_index: display.report.index, mouse_down: None,
+                idle: layout_idle::Clock::default(),
             });
             unsafe { ShowWindow(hwnd, SW_SHOW); }
             hwnd
@@ -98,6 +100,11 @@ pub(super) fn reconcile_windows() -> Result<(), String> {
             SetWindowPos(hwnd, 0, r.left, r.top, (r.right-r.left).max(1), (r.bottom-r.top).max(1),
                 SWP_NOACTIVATE | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER);
             InvalidateRect(hwnd, null(), 1);
+        }
+    }
+    if let Some(bundle) = &bundle {
+        if let Err(error) = layout_idle::revert_idle_displays(bundle) {
+            warn!("return idle Windows displays to their default layouts: {error}");
         }
     }
     // An intentionally background-only renderer is healthy without a paint.
@@ -771,6 +778,19 @@ pub(super) fn draw_cell_label(hdc: HDC, rect: RECT, text: &str) {
     }
 }
 
+pub(super) fn report_local_layout_changes(state: &ClientState, changes: Vec<(String, String)>) {
+    let Some(key) = state.kiosk_key.clone().filter(|_| !changes.is_empty()) else { return };
+    let server = state.server_url.clone();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        runtime.block_on(async {
+            for (display_id, layout_id) in changes {
+                report_layout_change(&server, Some(&key), &display_id, &layout_id).await;
+            }
+        });
+    });
+}
+
 pub(super) fn handle_pointer_event(display_id: &str, x: i32, y: i32, kind: &str) {
     let state = load_state();
     let Some(bundle) = load_bundle() else { return };
@@ -811,23 +831,7 @@ pub(super) fn handle_pointer_event(display_id: &str, x: i32, y: i32, kind: &str)
                     Ok(saved) => saved,
                     Err(error) => { warn!("save layout selection: {error}"); return; }
                 };
-                if let Some(key) = next.kiosk_key.clone() {
-                    let server = next.server_url.clone();
-                    let did = display.id.clone();
-                    std::thread::spawn(move || {
-                        let rt = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build();
-                        if let Ok(rt) = rt {
-                            rt.block_on(report_layout_change(
-                                &server,
-                                Some(&key),
-                                &did,
-                                &layout_id,
-                            ));
-                        }
-                    });
-                }
+                report_local_layout_changes(&next, vec![(display.id.clone(), layout_id)]);
                 return;
             }
         }

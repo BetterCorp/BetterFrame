@@ -3,14 +3,11 @@ import { escapeOverlayAttribute as esc } from "../shared/overlays.js";
 import { activeTrustedCas, MAX_TRUSTED_CAS, trustedCaRevision, type TrustedCa, type TrustedCaStatus } from "../shared/trusted-cas.js";
 import type { Kiosk } from "../shared/types.js";
 
-export function TrustedCasPage(props: { user?: string; error?: string; tenantId?: string; coordinatorInput?: string;
-  coordinatorOrigin?: string; coordinatorError?: boolean; cas: TrustedCa[]; kiosks: Kiosk[];
+export function TrustedCasPage(props: { user?: string; error?: string; tenantId?: string; cas: TrustedCa[]; kiosks: Kiosk[];
   reports: Array<TrustedCaStatus & { kiosk_id: string; reported_at: string }> }) {
   const active = activeTrustedCas(props.cas);
   const desired = trustedCaRevision(active);
   const overLimit = active.length > MAX_TRUSTED_CAS;
-  const approval = props.coordinatorOrigin && props.tenantId && /^[a-z0-9-]{1,128}$/i.test(props.tenantId)
-    ? props.coordinatorOrigin + "|" + props.tenantId : undefined;
   return <Layout title="Trusted certificate authorities" activeNav="trusted-cas" user={props.user}>
     <p>Every kiosk in this tenant receives the active CA certificates when it connects. This lets kiosks display internal HTTPS sites.</p>
     <p>Certificates apply to the kiosk’s system or user trust store and may affect other applications. Upload a public, self-signed CA root.</p>
@@ -34,24 +31,22 @@ export function TrustedCasPage(props: { user?: string; error?: string; tenantId?
       <h2>Windows kiosk setup</h2>
       <p>The BetterFrame Updater service applies the tenant’s roots after a device administrator approves its HTTPS coordinator and tenant. Apply the approval once through your Windows device management policy or an elevated PowerShell session.</p>
       {props.tenantId ? <p>Tenant ID <code>{esc(props.tenantId)}</code></p> : ""}
-      <form method="get" action="/admin/trusted-cas#manual-windows-ca">
+      {props.tenantId && /^[a-z0-9-]{1,128}$/i.test(props.tenantId) ? <div id="windows-ca-setup" data-tenant-id={esc(props.tenantId)}>
         <div class="form-group">
           <label for="ca-coordinator">Kiosk coordinator HTTPS origin</label>
-          <input id="ca-coordinator" name="coordinator" type="url" required maxlength="255" class="form-input" value={esc(props.coordinatorInput ?? "")} />
-          <small>Confirm this matches the kiosk’s enrolled server. Windows must already trust that server.</small>
+          <input id="ca-coordinator" type="url" required maxlength="255" class="form-input" />
+          <small>Use the address the kiosk paired to. Windows must already trust that server.</small>
         </div>
-        <button class="btn" type="submit">Show setup commands</button>
-      </form>
-      {props.coordinatorError ? <p role="alert">Enter the exact HTTPS origin, for example https://frame.example.org, without a path.</p> : ""}
-      {approval ? <div>
-        <h3>Existing Windows kiosk</h3>
-        <p>Run this in elevated PowerShell. The service checks about every 30 seconds. Allow about a minute for the status to change to <strong>Applied</strong>.</p>
-        <pre><code>{esc(String.raw`$path = 'HKLM:\SOFTWARE\BetterCorp\BetterFrame\TrustedCAs'
-New-Item -Path $path -Force | Out-Null
-New-ItemProperty -Path $path -Name Coordinator -PropertyType String -Value '${approval}' -Force`)}</code></pre>
-        <h3>New MSI installation</h3>
-        <p>Pass this property as one argument to <code>msiexec</code> or add it to your device management install command.</p>
-        <pre><code>{esc(`"BF_TRUSTED_CA_COORDINATOR=${approval}"`)}</code></pre>
+        <p id="ca-coordinator-error" role="status" hidden>Enter the kiosk’s HTTPS origin without a path.</p>
+        <div id="ca-setup-commands" hidden>
+          <h3>Existing Windows kiosk</h3>
+          <p>Run this in elevated PowerShell. The service checks about every 30 seconds. Allow about a minute for the status to change to <strong>Applied</strong>.</p>
+          <pre><code id="ca-setup-powershell"></code></pre>
+          <h3>New MSI installation</h3>
+          <p>Pass this quoted property to <code>msiexec</code> or add it to your device management install command.</p>
+          <pre><code id="ca-setup-msi"></code></pre>
+        </div>
+        <script src="/static/trusted-ca-setup.js" defer></script>
       </div> : ""}
       <h3>Manual certificate changes</h3>
       <p>For a root installed manually or by an older desktop agent, use a Windows administrator account on the kiosk.</p>

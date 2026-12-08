@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 import { X509Certificate, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -114,7 +115,7 @@ test("CA admin routes enforce existing authentication, operator denial, and CSRF
 
 test("CA page shows tenant-wide policy and explains Windows manual action", () => {
   const html = String(TrustedCasPage({
-    cas: [{ ...ca, name: "<script>bad()</script>" }],
+    cas: [{ ...ca, name: "<script>bad()</script>" }], tenantId: "tenant",
     kiosks: [{ id: "player", name: "Player", capabilities: ["windows"] }] as never,
     reports: [{ kiosk_id: "player", revision: trustedCaRevision([ca]), state: "manual_action", message: "Install through the certificate wizard", reported_at: new Date().toISOString() }],
   }));
@@ -122,7 +123,7 @@ test("CA page shows tenant-wide policy and explains Windows manual action", () =
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /Every kiosk in this tenant/);
   assert.match(html, /Updater service applies the tenant’s roots/);
-  assert.match(html, /Show setup commands/);
+  assert.match(html, /Kiosk coordinator HTTPS origin|Tenant ID/);
   assert.doesNotMatch(html, /YOUR-KIOSK-COORDINATOR|New-ItemProperty/);
   assert.match(html, /Manual action required/);
   assert.match(html, /href="#manual-windows-ca"/);
@@ -132,20 +133,36 @@ test("CA page shows tenant-wide policy and explains Windows manual action", () =
   assert.match(html, /Remove from all kiosks/);
 });
 
-test("Windows setup generates both commands only for a confirmed HTTPS coordinator", async () => {
+test("Windows setup starts at the active HTTPS origin and regenerates commands on edit", async () => {
   const { app } = routeFixture(true);
-  const get = (query: string) => app.request("https://bf.test/admin/trusted-cas" + query, {
-    headers: { cookie: "session=x" },
+  const response = await app.request("https://bf.test/admin/trusted-cas", { headers: { cookie: "session=x" } });
+  assert.match(await response.text(), /src="\/static\/trusted-ca-setup.js"/);
+
+  const update: { listener?: () => void } = {};
+  const elements: Record<string, any> = {
+    "windows-ca-setup": { dataset: { tenantId: "tenant" } },
+    "ca-coordinator": { addEventListener: (_event: string, listener: () => void) => { update.listener = listener; } },
+    "ca-coordinator-error": {}, "ca-setup-commands": {},
+    "ca-setup-powershell": {}, "ca-setup-msi": {},
+  };
+  vm.runInNewContext(readFileSync(new URL("../src/web-static/trusted-ca-setup.js", import.meta.url), "utf8"), {
+    URL, location: new URL("https://bf.test/admin/trusted-cas"),
+    document: { getElementById: (id: string) => elements[id] },
   });
-  const first = await (await get("")).text();
-  assert.match(first, /https:\/\/bf\.test/);
-  assert.doesNotMatch(first, /New-ItemProperty/);
-  const invalid = await (await get("?coordinator=https%3A%2F%2FYOUR-KIOSK-COORDINATOR")).text();
-  assert.match(invalid, /Enter the exact HTTPS origin/);
-  assert.doesNotMatch(invalid, /New-ItemProperty/);
-  const approved = await (await get("?coordinator=https%3A%2F%2Fregion.example%3A443%2F")).text();
-  assert.match(approved, /New-ItemProperty/);
-  assert.match(approved, /BF_TRUSTED_CA_COORDINATOR=https:\/\/region\.example\|tenant/);
+  const input = elements["ca-coordinator"];
+  assert.equal(input.value, "https://bf.test");
+  assert.match(elements["ca-setup-powershell"].textContent, /https:\/\/bf\.test\|tenant/);
+  assert.equal(elements["ca-setup-msi"].textContent, '"BF_TRUSTED_CA_COORDINATOR=https://bf.test|tenant"');
+  input.value = "https://region.example:8443/";
+  update.listener!();
+  assert.equal(elements["ca-setup-msi"].textContent, '"BF_TRUSTED_CA_COORDINATOR=https://region.example:8443|tenant"');
+  for (const invalid of ["http://region.example", "https://your-kiosk-coordinator", "https://region.example/path",
+    "https://user@region.example", "https://region.example'"]) {
+    input.value = invalid;
+    update.listener!();
+    assert.equal(elements["ca-setup-commands"].hidden, true);
+    assert.equal(elements["ca-setup-powershell"].textContent, "");
+  }
 });
 
 test("adding and removing a public root changes the bundle of every kiosk in the tenant", async () => {

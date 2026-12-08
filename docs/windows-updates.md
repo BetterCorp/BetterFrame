@@ -114,6 +114,14 @@ titles, and Linux reconciles cached assignments when monitors reconnect. Heartbe
 report hardware without changing admin enable settings.
 The hidden message-only controller is never shown on the desktop or taskbar.
 
+## Layout inactivity
+
+A display can return to its assigned **Default Layout** after its **Idle Timeout**.
+Use the layout's **Idle Timeout Override** to change that duration, or set it to
+zero to keep that layout selected. The layout must have **Resets idle timer**
+enabled for automatic return. Mouse movement, clicks, scrolling and key presses
+renew the timer on the display receiving the input, including within WebView2.
+
 ## Web authentication and block actions
 
 Entity authentication is conditional on its configured login prefix. A prefix that

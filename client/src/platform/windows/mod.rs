@@ -72,6 +72,7 @@ use crate::core::state::ClientState;
 
 mod host;
 mod renderer;
+mod layout_idle;
 mod storage;
 mod trusted_cas;
 mod hostname_overrides;
@@ -162,6 +163,7 @@ struct WindowState {
     display_name: String,
     display_index: usize,
     mouse_down: Option<MouseDown>,
+    idle: layout_idle::Clock,
 }
 
 #[derive(Debug, Clone)]

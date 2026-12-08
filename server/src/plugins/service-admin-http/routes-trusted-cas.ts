@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto";
-import { type H3, assertBodySize, getRouterParam, readBody } from "h3";
+import { type H3, type H3Event, assertBodySize, getRouterParam, readBody } from "h3";
 import { uuidv7 } from "uuidv7";
 import type { AdminDeps } from "./index.js";
 import { htmlPage } from "./html-response.js";
@@ -8,13 +8,39 @@ import { getCoordinator } from "../../shared/coordinator-registry.js";
 import { MAX_CA_BYTES, parseTrustedCa } from "../../shared/trusted-cas.js";
 import { TrustedCasPage } from "../../web-templates/trusted-ca-pages.js";
 
+function httpsCoordinator(value: string): string | undefined {
+  try {
+    const input = value.trim();
+    const url = new URL(input);
+    if (!input.toLowerCase().startsWith("https://") || url.username || url.password
+        || url.pathname !== "/" || url.search || url.hash
+        || !/^[a-z0-9.:[\]-]+$/i.test(url.hostname)
+        || url.hostname.toLowerCase() === "your-kiosk-coordinator") return undefined;
+    return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
   const notify = () => { try { getCoordinator().notifyBundleChanged(); } catch { /* next polling sync */ } };
   const redirect = () => new Response(null, { status: 303, headers: { location: "/admin/trusted-cas" } });
-  const page = async (user?: string, error?: string, tenantId?: string) => htmlPage(TrustedCasPage({ user, error, tenantId,
-    cas: await deps.repo.listTrustedCas(), kiosks: await deps.repo.listKiosks(),
-    reports: await deps.repo.listTrustedCaReports() }));
-  app.get("/admin/trusted-cas", event => page(event.context.user?.username, undefined, event.context.tenant?.id));
+  const page = async (event: H3Event, error?: string) => {
+    const url = new URL(event.req.url);
+    const entered = url.searchParams.get("coordinator");
+    const scheme = event.req.headers.get("x-forwarded-proto") ?? url.protocol.slice(0, -1);
+    const host = event.req.headers.get("x-forwarded-host") ?? url.host;
+    const origin = entered === null ? undefined : httpsCoordinator(entered);
+    return htmlPage(TrustedCasPage({
+      user: event.context.user?.username, error, tenantId: event.context.tenant?.id,
+      coordinatorInput: entered ?? httpsCoordinator(`${scheme}://${host}`) ?? "",
+      coordinatorOrigin: origin,
+      coordinatorError: entered !== null && !origin,
+      cas: await deps.repo.listTrustedCas(), kiosks: await deps.repo.listKiosks(),
+      reports: await deps.repo.listTrustedCaReports(),
+    }));
+  };
+  app.get("/admin/trusted-cas", event => page(event));
   app.post("/admin/trusted-cas", async event => {
     await assertBodySize(event, 32 * 1024);
     try {
@@ -39,7 +65,7 @@ export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
       notify();
       return redirect();
     } catch (cause) {
-      const response = await page(event.context.user?.username, cause instanceof Error ? cause.message : "Invalid certificate", event.context.tenant?.id);
+      const response = await page(event, cause instanceof Error ? cause.message : "Invalid certificate");
       return new Response(response.body, { status: 422, headers: response.headers });
     }
   });

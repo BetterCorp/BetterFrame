@@ -23,8 +23,10 @@ Platform behavior
 - Windows: the MSI-installed BetterFrame Updater runs as LocalSystem and applies
   CA policy separately from app updates. Approve the exact enrolled HTTPS
   coordinator and tenant once in the machine registry using elevated PowerShell
-  or your Windows device management policy. The Trusted CAs page shows the command
-  and tenant ID. For new kiosks, administrators can also supply
+  or your Windows device management policy. Enter and confirm the kiosk’s enrolled
+  HTTPS origin on the Trusted CAs page to generate both setup options. The service
+  checks about every 30 seconds and usually reports Applied within a minute.
+  For new kiosks, administrators can also supply
   `BF_TRUSTED_CA_COORDINATOR="https://kiosk-coordinator.example|TENANT_ID"`
   as a property when installing the MSI. The coordinator must already be trusted
   by Windows. The service

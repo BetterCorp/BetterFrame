@@ -122,13 +122,30 @@ test("CA page shows tenant-wide policy and explains Windows manual action", () =
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /Every kiosk in this tenant/);
   assert.match(html, /Updater service applies the tenant’s roots/);
-  assert.match(html, /New-ItemProperty/);
+  assert.match(html, /Show setup commands/);
+  assert.doesNotMatch(html, /YOUR-KIOSK-COORDINATOR|New-ItemProperty/);
   assert.match(html, /Manual action required/);
   assert.match(html, /href="#manual-windows-ca"/);
   assert.match(html, /Download Windows .cer/);
   assert.match(html, /Local Machine.*Trusted Root Certification Authorities/);
   assert.match(html, /certlm\.msc/);
   assert.match(html, /Remove from all kiosks/);
+});
+
+test("Windows setup generates both commands only for a confirmed HTTPS coordinator", async () => {
+  const { app } = routeFixture(true);
+  const get = (query: string) => app.request("https://bf.test/admin/trusted-cas" + query, {
+    headers: { cookie: "session=x" },
+  });
+  const first = await (await get("")).text();
+  assert.match(first, /https:\/\/bf\.test/);
+  assert.doesNotMatch(first, /New-ItemProperty/);
+  const invalid = await (await get("?coordinator=https%3A%2F%2FYOUR-KIOSK-COORDINATOR")).text();
+  assert.match(invalid, /Enter the exact HTTPS origin/);
+  assert.doesNotMatch(invalid, /New-ItemProperty/);
+  const approved = await (await get("?coordinator=https%3A%2F%2Fregion.example%3A443%2F")).text();
+  assert.match(approved, /New-ItemProperty/);
+  assert.match(approved, /BF_TRUSTED_CA_COORDINATOR=https:\/\/region\.example\|tenant/);
 });
 
 test("adding and removing a public root changes the bundle of every kiosk in the tenant", async () => {

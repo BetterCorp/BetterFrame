@@ -73,13 +73,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0   # need tags for git describe
+          fetch-depth: 0   # resolve the annotated release tag
 
       - name: Compute version / channel / tag
         id: compute
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
           [[ "$GITHUB_REF" == refs/tags/v* ]] || exit 1

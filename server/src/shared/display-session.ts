@@ -94,6 +94,7 @@ export function registerViewerDeviceAuth(app: H3, repo: Repository, auth: AuthAp
       const maintenance = bearer && !isAndroidViewer(kiosk) && (
         (path === "/api/kiosk/bundle" && event.req.method === "GET")
         || (path === "/api/kiosk/heartbeat" && event.req.method === "POST")
+        || (path === "/api/kiosk/trusted-cas" && event.req.method === "POST")
         || path.startsWith("/api/kiosk/firmware/")
         || path.startsWith("/api/kiosk/os/")
         || (path === "/api/kiosk/web-actions/result" && event.req.method === "POST")

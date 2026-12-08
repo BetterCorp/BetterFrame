@@ -10,6 +10,7 @@ import { parseTrustedCa, trustedCaPolicy, trustedCaRevision, activeTrustedCas } 
 import { registerTrustedCaRoutes } from "../src/plugins/service-admin-http/routes-trusted-cas.js";
 import { registerMiddleware } from "../src/plugins/service-admin-http/middleware.js";
 import { TrustedCasPage } from "../src/web-templates/trusted-ca-pages.js";
+import { registerViewerDeviceAuth } from "../src/shared/display-session.js";
 import { registerKioskRoutes } from "../src/plugins/service-api-http/index.js";
 import { generateBundle } from "../src/shared/bundle.js";
 import { PgAdapter } from "../src/shared/db/pg-adapter.js";
@@ -256,20 +257,23 @@ test("canonical PEM expansion is rejected at upload and certificate validity use
 
 test("the Windows service can read and report only its approved tenant CA policy", async () => {
   const app = new H3();
-  app.use(event => {
-    if (event.req.headers.get("authorization") === "Bearer paired") {
-      event.context.verifiedKiosk = { id: "player", key_hash: "current-key", tenant_id: "approved" };
-    }
-  });
+  const verifyKioskKey = async (key: string) => key === "paired" ? {
+    id: "player", key_hash: "current-key", tenant_id: "approved", schema_name: "test_tenant",
+  } : null;
   let active = [ca];
   const reports: unknown[] = [];
-  registerKioskRoutes(app, {
+  const repo = {
+    adapter: { withSearchPath: (_schema: string, operation: () => unknown) => operation() },
+    getKioskById: async () => ({ id: "player", enabled: false, capabilities: ["windows"] }),
     listActiveTrustedCas: async () => active,
     reportTrustedCas: async (_id: string, report: unknown, keyHash: string) => {
       assert.equal(keyHash, "current-key");
       reports.push(report);
     },
-  } as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, "");
+  };
+  const auth = { verifyKioskKey } as never;
+  registerViewerDeviceAuth(app, repo as never, auth, {} as never);
+  registerKioskRoutes(app, repo as never, auth, {} as never, {} as never, {} as never, {} as never, {} as never, "");
   const status = { revision: trustedCaRevision([ca]), state: "applied", message: "" };
   const send = (tenantId: string, authorization = "Bearer paired") => app.request("https://bf.test/api/kiosk/trusted-cas", {
     method: "POST",

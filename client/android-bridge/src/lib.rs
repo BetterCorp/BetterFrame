@@ -258,11 +258,7 @@ fn android_hostname_proxy(raw: &str, server: &str) -> Result<serde_json::Value, 
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 
     let policy: HostnamePolicy = serde_json::from_str(raw).map_err(|_| "Invalid hostname policy")?;
-    let routes = policy.routes().map_err(str::to_string)?;
-    let server = url::Url::parse(server).map_err(|_| "Invalid coordinator URL")?;
-    if server.host_str().is_some_and(|host| routes.destination(host).is_some()) {
-        return Err("The coordinator hostname cannot be overridden".into());
-    }
+    let routes = policy.playback_routes(server).map_err(str::to_string)?;
     let hosts: std::collections::BTreeMap<_, _> = routes.hostnames()
         .filter_map(|host| routes.destination(host).map(|target| (host.to_string(), target.to_string())))
         .collect();

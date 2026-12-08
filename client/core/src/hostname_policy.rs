@@ -29,6 +29,19 @@ pub enum HostnameRuleKind {
 pub struct HostnameRoutes(BTreeMap<String, String>);
 
 impl HostnamePolicy {
+    pub fn playback_routes(&self, server: &str) -> Result<HostnameRoutes, &'static str> {
+        let routes = self.routes()?;
+        let server = url::Url::parse(server).map_err(|_| "Invalid coordinator URL")?;
+        let coordinator_hosts = crate::protocol::SERVER_CANDIDATES.iter()
+            .filter_map(|origin| url::Url::parse(origin).ok())
+            .chain(std::iter::once(server));
+        if coordinator_hosts.into_iter().any(|origin| origin.host_str()
+            .is_some_and(|host| routes.destination(host).is_some())) {
+            return Err("The coordinator hostname cannot be overridden");
+        }
+        Ok(routes)
+    }
+
     pub fn routes(&self) -> Result<HostnameRoutes, &'static str> {
         if self.revision.len() != 64 || !self.revision.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid hostname policy revision");
@@ -110,6 +123,20 @@ mod tests {
         assert_eq!(routes.destination("other.video.site.example"), None);
         assert_eq!(routes.destination("edge.site.example"), None);
         assert!(HostnamePolicy { rules: vec![], ..policy }.routes().unwrap().hostnames().next().is_none());
+    }
+
+    #[test]
+    fn protected_coordinator_hosts_cannot_be_routed_as_content() {
+        let policy = HostnamePolicy {
+            revision: "a".repeat(64),
+            rules: vec![HostnameRule {
+                hostname: "custom-coordinator.example".into(),
+                kind: HostnameRuleKind::Ip,
+                value: "192.0.2.1".into(),
+            }],
+        };
+        assert!(policy.playback_routes("https://custom-coordinator.example").is_err());
+        assert!(policy.playback_routes("https://another-coordinator.example").is_ok());
     }
 
     #[test]

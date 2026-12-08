@@ -97,6 +97,12 @@ jobs:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
           GTK_A11Y: none
         run: xvfb-run -a dbus-run-session -- cargo run --manifest-path client/Cargo.toml -- --test-overlays
+      - name: Linux hostname routing through WebKit and GStreamer
+        env:
+          GDK_BACKEND: x11
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
+          GTK_A11Y: none
+        run: xvfb-run -a dbus-run-session -- cargo test --manifest-path client/Cargo.toml --bin betterframe-client linux_hostname_routing_regression -- --ignored --test-threads=1
       - name: Generic local API renderer controls and state
         run: xvfb-run -a dbus-run-session -- cargo run --manifest-path client/Cargo.toml -- --test-local-api
       - name: WebKit permissions and audible autoplay

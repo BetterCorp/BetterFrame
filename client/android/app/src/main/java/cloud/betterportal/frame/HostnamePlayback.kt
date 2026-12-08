@@ -28,11 +28,21 @@ internal object HostnamePlayback {
     fun emptyPolicy(): JSONObject = JSONObject()
         .put("revision", "0".repeat(64)).put("rules", org.json.JSONArray())
 
+    fun clear(server: String) {
+        if (!hasOverrides()) return
+        routes = emptyMap()
+        runCatching { NativeCore.hostnameProxy(emptyPolicy().toString(), server) }
+        if (supported()) {
+            ProxyController.getInstance().clearProxyOverride(java.util.concurrent.Executor { main.post(it) }) {}
+        }
+    }
+
     fun target(hostname: String): String? =
         routes[hostname.trimEnd('.').lowercase(Locale.ROOT)]
 
     // The session worker waits for the UI-thread WebView callback before rendering
     // a saved layout or a bundle that depends on the new routing policy.
+    @android.annotation.SuppressLint("RequiresFeature") // Both required WebView features are checked in supported().
     fun apply(policy: JSONObject, server: String, active: () -> Boolean): JSONObject {
         val revision = policy.optString("revision")
         return try {

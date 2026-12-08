@@ -120,6 +120,9 @@ pub(super) unsafe extern "system" fn window_proc(
             TICKS.with(|ticks| {
                 let next = ticks.get().wrapping_add(1); ticks.set(next);
                 if next % 5 == 0 {
+                    if let Err(error) = hostname_overrides::refresh(&load_state().server_url) {
+                        warn!("refresh hostname routes: {error}");
+                    }
                     if let Err(error) = reconcile_windows() { warn!("reconcile windows: {error}"); }
                 }
             });

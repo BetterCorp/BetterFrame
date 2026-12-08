@@ -14,11 +14,7 @@ static CONTENT_NETWORK: Mutex<Option<ContentNetwork>> = Mutex::new(None);
 static PROXY_RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 
 pub(crate) fn apply(policy: &HostnamePolicy, server: &str, webkit: bool) -> Result<(), String> {
-    let routes = policy.routes().map_err(str::to_string)?;
-    let server = url::Url::parse(server).map_err(|_| "Invalid coordinator URL")?;
-    if server.host_str().is_some_and(|host| routes.destination(host).is_some()) {
-        return Err("The coordinator hostname cannot be overridden".into());
-    }
+    let routes = policy.playback_routes(server).map_err(str::to_string)?;
     let mut slot = CONTENT_NETWORK.lock().map_err(|_| "Content network is unavailable")?;
     if slot.as_ref().is_some_and(|state| state.revision == policy.revision && state.routes == routes) {
         return Ok(());

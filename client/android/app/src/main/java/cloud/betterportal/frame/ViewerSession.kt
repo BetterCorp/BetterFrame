@@ -543,6 +543,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
             pendingStart = null
             if (!closed) {
                 if (success) {
+                    HostnamePlayback.clear(serverUrl)
                     listener.onPairing("")
                     listener.onStatus("Enrollment cleared. Ready to pair.")
                     if (restart != null) start(restart.server)

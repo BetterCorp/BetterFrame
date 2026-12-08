@@ -9,10 +9,8 @@ const REPORT: &str = "hostname-policy-status.json";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) fn accept(policy: &HostnamePolicy, server: &str) -> Result<bool, String> {
-    let routes = policy.routes().map_err(str::to_string)?;
-    let server = url::Url::parse(server).map_err(|_| "Invalid coordinator URL")?;
-    if server.host_str().is_some_and(|host| routes.destination(host).is_some()) {
-        write_report(&policy.revision, "error", "The coordinator hostname cannot be overridden");
+    if let Err(error) = policy.playback_routes(server) {
+        write_report(&policy.revision, "error", error);
         return Ok(false);
     }
     let path = state_dir().join(POLICY);
@@ -26,7 +24,10 @@ pub(super) fn accept(policy: &HostnamePolicy, server: &str) -> Result<bool, Stri
         write_report(&policy.revision, "applied", "");
         return Ok(false);
     }
-    Ok(true)
+    let previous_policy = previous.as_deref().and_then(|bytes| serde_json::from_slice::<HostnamePolicy>(bytes).ok());
+    // Changing only a destination leaves the browser's exact-host PAC rules
+    // intact. The renderer can update its local proxy without restarting.
+    Ok(previous_policy.is_none_or(|previous| !same_hosts(&previous, policy)))
 }
 
 pub(super) fn report() -> Option<serde_json::Value> {
@@ -83,6 +84,37 @@ pub(super) fn restore(server: &str) -> Result<(), String> {
         revision: policy.revision, profiles: HashMap::new(), report: "",
     }));
     Ok(())
+}
+
+fn same_hosts(previous: &HostnamePolicy, next: &HostnamePolicy) -> bool {
+    previous.rules.iter().map(|rule| &rule.hostname).eq(next.rules.iter().map(|rule| &rule.hostname))
+}
+
+pub(super) fn refresh(server: &str) -> Result<(), String> {
+    let path = state_dir().join(POLICY);
+    if !path.try_exists().map_err(|error| error.to_string())? { return Ok(()); }
+    let policy: HostnamePolicy = serde_json::from_slice(&read_protected_or_plain(&path)?).map_err(|error| error.to_string())?;
+    ROUTING.with(|routing| {
+        let mut routing = routing.borrow_mut();
+        let Some(state) = routing.as_mut() else { return Ok(()); };
+        if state.revision == policy.revision { return Ok(()); }
+        let current = crate::desktop_hostnames::active_routes();
+        let next = policy.playback_routes(server).map_err(str::to_string)?;
+        // A changed host list is applied on the agent's controlled renderer restart.
+        if !current.hostnames().eq(next.hostnames()) { return Ok(()); }
+        crate::desktop_hostnames::apply(&policy, server, false)?;
+        if let Some(registry) = CAMERA_PIPELINES.get() {
+            registry.lock().unwrap().retain(|_, entry| {
+                let Some(hostname) = crate::desktop_hostnames::camera_hostname(&entry.pipeline) else { return true; };
+                if current.destination(&hostname) == next.destination(&hostname) { return true; }
+                let _ = entry.pipeline.set_state(gstreamer::State::Null);
+                false
+            });
+        }
+        state.revision = policy.revision;
+        state.report = "";
+        Ok(())
+    })
 }
 
 pub(super) fn profile(name: Option<&str>) -> Result<Option<ProfileRouting>, String> {

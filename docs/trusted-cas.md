@@ -1,5 +1,7 @@
 # Trusted CA provisioning
 
+For private names that need a kiosk-specific address, see [Hostname overrides](hostname-overrides.md).
+
 Implementation plan
 
 1. Add an administrator-only, tenant-scoped certificate library. Accept a single

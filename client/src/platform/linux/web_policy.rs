@@ -194,3 +194,75 @@ pub(super) fn install_recovery(view: &webkit6::WebView, server: &str, key: &str,
         glib::ControlFlow::Continue
     });
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires GTK with WebKit and the GStreamer RTSP plugin"]
+fn linux_hostname_routing_regression() {
+    use crate::core::hostname_policy::HostnamePolicy;
+    use gstreamer::prelude::*;
+    use std::{io::{Read, Write}, net::TcpListener, sync::mpsc};
+
+    gtk::init().unwrap();
+    gstreamer::init().unwrap();
+    let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = fixture.local_addr().unwrap().port();
+    fixture.set_nonblocking(true).unwrap();
+    let (hits, requests) = mpsc::channel();
+    let listener = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut http = false;
+        let mut rtsp = false;
+        while Instant::now() < deadline && !(http && rtsp) {
+            let Ok((mut stream, _)) = fixture.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut buffer = [0; 4096];
+            let Ok(count) = stream.read(&mut buffer) else { continue; };
+            let request = String::from_utf8_lossy(&buffer[..count]);
+            if request.starts_with("GET /mapped") && request.to_ascii_lowercase().contains("host: bf-web-fixture.invalid:") {
+                http = true;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture");
+            } else if request.starts_with("OPTIONS ") && request.contains("bf-rtsp-fixture.invalid") {
+                rtsp = true;
+            }
+        }
+        let _ = hits.send((http, rtsp));
+    });
+
+    let policy: HostnamePolicy = serde_json::from_value(serde_json::json!({
+        "revision": "4".repeat(64),
+        "rules": [
+            {"hostname":"bf-web-fixture.invalid","kind":"ip","value":"127.0.0.1"},
+            {"hostname":"bf-rtsp-fixture.invalid","kind":"alias","value":"localhost"}
+        ]
+    })).unwrap();
+    crate::desktop_hostnames::apply(&policy, "https://coordinator.example", true).unwrap();
+
+    let web = create(&WebPermissions::default(), true);
+    let window = gtk::Window::builder().child(&web).build();
+    window.present();
+    web.load_uri(&format!("http://bf-web-fixture.invalid:{port}/mapped"));
+    let source = gstreamer::ElementFactory::make("rtspsrc")
+        .property("location", format!("rtsp://bf-rtsp-fixture.invalid:{port}/live"))
+        .property_from_str("protocols", "tcp").build().unwrap();
+    let pipeline = gstreamer::Pipeline::new();
+    pipeline.add(&source).unwrap();
+    pipeline.set_state(gstreamer::State::Playing).unwrap();
+
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let result = loop {
+        if let Ok(result) = requests.try_recv() { break result; }
+        assert!(Instant::now() < deadline);
+        while context.pending() { context.iteration(false); }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    pipeline.set_state(gstreamer::State::Null).unwrap();
+    window.close();
+    listener.join().unwrap();
+    assert_eq!(result, (true, true));
+}

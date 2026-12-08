@@ -8,8 +8,8 @@ use serde::Deserialize;
 use crate::cec::{sway_output_power, sway_sleeping_outputs};
 
 use super::{
-    BETTERFRAME_LOGO_PNG, CURRENT_BUNDLE, DISPLAYS, DisplayTopology, assigned_monitor,
-    cache_gtk_outputs, hide_cursor_on, logo_picture, normalized_output_name,
+    BETTERFRAME_LOGO_PNG, CURRENT_BUNDLE, DISPLAYS, DisplayTopology, PAIRING_CODE_FONT_SIZE_PX,
+    assigned_monitor, cache_gtk_outputs, hide_cursor_on, logo_picture, normalized_output_name,
     query_display_topology,
 };
 
@@ -285,13 +285,13 @@ fn identification_content(kiosk_name: &str, display_name: &str) -> gtk::Widget {
 
 pub(super) fn install_style(display: &gtk::gdk::Display) {
     let css = gtk::CssProvider::new();
-    css.load_from_string(
+    css.load_from_string(&format!(
         "
-        .bf-identify-display { background-color: #000; color: #fff; }
-        .bf-identify-display .identify-kiosk-name { color: #ccc; font-size: 24px; }
-        .bf-identify-display .identify-display-name { font-size: 42px; font-weight: bold; }
-    ",
-    );
+        .bf-identify-display {{ background-color: #000; color: #fff; }}
+        .bf-identify-display .identify-kiosk-name {{ color: #ccc; font-size: 24px; }}
+        .bf-identify-display .identify-display-name {{ font-size: {PAIRING_CODE_FONT_SIZE_PX}px; font-weight: 700; }}
+    "
+    ));
     gtk::style_context_add_provider_for_display(
         display,
         &css,

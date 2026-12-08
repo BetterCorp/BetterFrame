@@ -15,7 +15,8 @@ namespace BetterCorp.BetterFrame;
 
 /// <summary>Browser live remuxing and recording export from native SimpleVMS. No transcoding.</summary>
 public sealed class NativeHttpServer(PluginContext context, Func<Guid, string, CancellationToken, Task<bool>> authorize,
-  Func<string, CancellationToken, Task<bool>> validateCredentials, Func<string, Guid, bool>? cameraScope = null)
+  Func<string, CancellationToken, Task<bool>> validateCredentials, Func<string, Guid, bool>? cameraScope = null,
+  Func<string, CancellationToken, Task<bool>>? revalidateCredentials = null)
 {
   private readonly SemaphoreSlim _liveSlots = new(32);
   private readonly SemaphoreSlim _exportSlots = new(2);
@@ -145,7 +146,7 @@ public sealed class NativeHttpServer(PluginContext context, Func<Guid, string, C
     try {
       while (!lease.IsCancellationRequested) {
         await Task.Delay(TimeSpan.FromSeconds(10), lease.Token);
-        if (!await validateCredentials(authorization, lease.Token) || !await authorize(cameraId, profile, lease.Token)) break;
+        if (!await (revalidateCredentials ?? validateCredentials)(authorization, lease.Token) || !await authorize(cameraId, profile, lease.Token)) break;
       }
     } finally { lease.Cancel(); }
   }

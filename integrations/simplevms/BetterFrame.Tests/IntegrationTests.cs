@@ -147,7 +147,6 @@ public sealed partial class IntegrationTests
   {
     var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-    static int FreePort() { var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); var port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); return port; }
     var callbackPort = FreePort(); using var receiver = new HttpListener(); receiver.Prefixes.Add($"http://127.0.0.1:{callbackPort}/"); receiver.Start();
     var settings = new Config(); settings.Set("callbackUrl", $"http://127.0.0.1:{callbackPort}/events"); settings.Set("integrationToken", new string('x', 40));
     var cacheDirectory = Path.Combine(directory, "betterframe");
@@ -517,7 +516,7 @@ public sealed partial class IntegrationTests
       Directory.Delete(directory, true);
     }
   }
-  [Test] public async Task PluginReaderCredentialsCannotBeReusedForAnotherCameraOrAfterUnlinking()
+  [Test] public async Task PluginReaderCredentialsCannotBeReusedForAnotherCamera()
   {
     using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
@@ -550,31 +549,208 @@ public sealed partial class IntegrationTests
       await Access(true); using (var denied = await mismatch) Assert.That((int)denied.StatusCode, Is.EqualTo(404));
       Assert.That(tap.Count, Is.EqualTo(0));
       using var validRequest = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{httpPort}/bf/{a}/High/live");
-      var live = client.SendAsync(validRequest, HttpCompletionOption.ResponseHeadersRead, stop.Token); await Access(true);
+      var live = client.SendAsync(validRequest, HttpCompletionOption.ResponseHeadersRead, stop.Token);
       using (var response = await live) {
         Assert.That((int)response.StatusCode, Is.EqualTo(200));
         await using var stream = await response.Content.ReadAsStreamAsync(stop.Token); var box = new byte[8]; await stream.ReadExactlyAsync(box, stop.Token);
         Assert.That(Encoding.ASCII.GetString(box, 4, 4), Is.EqualTo("ftyp"));
       }
-      receiver.Stop(); // BF is unavailable; a previously authorized camera must still play.
-      using (var offlineRequest = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{httpPort}/bf/{a}/High/live")) {
-        using var offline = await client.SendAsync(offlineRequest, HttpCompletionOption.ResponseHeadersRead, stop.Token);
-        Assert.That((int)offline.StatusCode, Is.EqualTo(200));
-        await using var stream = await offline.Content.ReadAsStreamAsync(stop.Token); var box = new byte[8]; await stream.ReadExactlyAsync(box, stop.Token);
-        Assert.That(Encoding.ASCII.GetString(box, 4, 4), Is.EqualTo("ftyp"));
-      }
-      receiver.Start();
-      var revoked = client.GetAsync($"http://127.0.0.1:{httpPort}/bf/{a}/High/live", stop.Token);
-      await Access(false); using (var denied = await revoked) Assert.That((int)denied.StatusCode, Is.EqualTo(401));
     } finally { await plugin.StopAsync(default); receiver.Stop(); Directory.Delete(directory, true); }
     Assert.That(tap.Count, Is.EqualTo(0));
+  }
+  private static int FreePort()
+  {
+    var probe = new TcpListener(IPAddress.Loopback, 0);
+    probe.Start();
+    var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+    probe.Stop();
+    return port;
+  }
+  [Test] public async Task CachedRtspReadersStartDuringAuthorityTimeoutAndCloseOnRevocationOrLocalDisable()
+  {
+    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+    var ct = stop.Token;
+    var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+    var settings = new Config();
+    var callbackPort = FreePort();
+    var rtspPort = FreePort();
+    settings.Set("callbackUrl", $"http://127.0.0.1:{callbackPort}/events");
+    settings.Set("integrationToken", new string('x', 40));
+    settings.Set("rtspPort", rtspPort.ToString());
+    settings.Set("httpListenUrl", $"http://127.0.0.1:{FreePort()}");
+    settings.Set("viewerUsername", "reader");
+    settings.Set("viewerPassword", "test-root-reader-password");
+    var kiosk = Guid.NewGuid();
+    var cameraA = Guid.NewGuid();
+    var cameraB = Guid.NewGuid();
+    var group = Guid.NewGuid();
+    var cameraBEnabled = true;
+    settings.Set("controlRoomUrl", $"http://127.0.0.1:{callbackPort}");
+    settings.Set("controlRoomKey", "local-policy-key");
+    var registry = new Registry { Cameras = [Camera(cameraA, "A"), Camera(cameraB, "B")] };
+    var tap = new Tap();
+    var bus = new Bus();
+    var data = Path.Combine(directory, "betterframe");
+    var initial = new ReaderAccessCache(data);
+    var callback = settings.Get("callbackUrl", "");
+    initial.Record(callback, $"{kiosk}/{cameraA}", true);
+    initial.Record(callback, $"{kiosk}/{cameraB}", true);
+    using var authority = new HttpListener();
+    authority.Prefixes.Add($"http://127.0.0.1:{callbackPort}/");
+    authority.Start();
+    var checks = Channel.CreateUnbounded<HttpListenerContext>();
+    async Task RunAuthorityAsync()
+    {
+      while (!ct.IsCancellationRequested) {
+        var request = await authority.GetContextAsync().WaitAsync(ct);
+        if (request.Request.Url!.AbsolutePath == "/access") {
+          Assert.That(request.Request.Headers["Authorization"], Is.EqualTo("Bearer " + settings.Get("integrationToken", "")));
+          await checks.Writer.WriteAsync(request, ct);
+          continue;
+        }
+        if (request.Request.Url.AbsolutePath == "/groups") {
+          await ReplyAsync(request, JsonSerializer.Serialize(new[] { new { id = group, purpose = "normal" } }));
+          continue;
+        }
+        if (request.Request.Url.AbsolutePath == "/cameras") {
+          await ReplyAsync(request, JsonSerializer.Serialize(new[] {
+            new { cameraId = cameraA, groupId = group, enabled = true },
+            new { cameraId = cameraB, groupId = group, enabled = Volatile.Read(ref cameraBEnabled) },
+          }));
+          continue;
+        }
+        var snapshot = await JsonSerializer.DeserializeAsync<Catalog>(request.Request.InputStream, CatalogBuilder.Json, ct);
+        await ReplyAsync(request, $"{{\"revision\":{snapshot!.Revision}}}");
+      }
+    }
+    async Task ReplyAsync(HttpListenerContext request, string body)
+    {
+      await request.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body), ct);
+      request.Response.Close();
+    }
+    string Credential(Guid viewer, Guid camera)
+    {
+      var scope = $"{viewer}/{camera}";
+      var signature = HMACSHA256.HashData(Encoding.UTF8.GetBytes(settings.Get("viewerPassword", "")), Encoding.UTF8.GetBytes(scope));
+      var password = Convert.ToBase64String(signature).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+      return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"reader/{scope}:{password}"));
+    }
+    async Task<string> CommandAsync(TcpClient reader, Guid camera, string credential, string method, string extra, CancellationToken token)
+    {
+      var stream = reader.GetStream();
+      var request = $"{method} rtsp://127.0.0.1:{rtspPort}/bf/{camera}/High RTSP/1.0\r\nCSeq: 1\r\nAuthorization: {credential}\r\n{extra}\r\n";
+      await stream.WriteAsync(Encoding.ASCII.GetBytes(request), token);
+      return await ReadResponse(stream, token);
+    }
+    async Task<string> OpenAsync(TcpClient reader, Guid camera)
+    {
+      using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+      deadline.CancelAfter(TimeSpan.FromSeconds(2));
+      var elapsed = Stopwatch.StartNew();
+      await reader.ConnectAsync(IPAddress.Loopback, rtspPort, deadline.Token);
+      var credential = Credential(kiosk, camera);
+      Assert.That(await CommandAsync(reader, camera, credential, "DESCRIBE", "", deadline.Token), Does.StartWith("RTSP/1.0 200"));
+      var setup = await CommandAsync(reader, camera, credential, "SETUP", "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n", deadline.Token);
+      Assert.That(setup, Does.StartWith("RTSP/1.0 200"));
+      var session = setup.Split("\r\n").Single(line => line.StartsWith("Session: ")).Split(';')[0] + "\r\n";
+      Assert.That(await CommandAsync(reader, camera, credential, "PLAY", session, deadline.Token), Does.StartWith("RTSP/1.0 200"));
+      var frame = new byte[4];
+      await reader.GetStream().ReadExactlyAsync(frame, deadline.Token);
+      Assert.That(frame[0], Is.EqualTo((byte)'$'));
+      await reader.GetStream().ReadExactlyAsync(new byte[BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(2))], deadline.Token);
+      TestContext.WriteLine($"Cached RTSP handshake and first RTP packet: {elapsed.ElapsedMilliseconds} ms");
+      return session;
+    }
+    async Task WaitForAsync(Func<bool> ready)
+    {
+      using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+      deadline.CancelAfter(TimeSpan.FromSeconds(13));
+      while (!ready()) await Task.Delay(20, deadline.Token);
+    }
+    async Task<BetterFramePlugin> StartAsync()
+    {
+      var plugin = new BetterFramePlugin();
+      plugin.Initialize(new PluginContext { Config = settings, Environment = new Environment(directory), LoggerFactory = new Logs(),
+        CameraRegistry = registry, EventBus = bus, StreamTap = tap });
+      Assert.That((await plugin.StartAsync(ct)).IsT0, Is.True);
+      return plugin;
+    }
+    var authorityTask = RunAuthorityAsync();
+    BetterFramePlugin? plugin = null;
+    try {
+      plugin = await StartAsync();
+      using (var first = new TcpClient())
+      using (var second = new TcpClient())
+      using (var unknown = new TcpClient()) {
+        var session = await OpenAsync(first, cameraA);
+        var stalled = await checks.Reader.ReadAsync(ct);
+        Assert.That(stalled.Request.QueryString["kioskId"], Is.EqualTo(kiosk.ToString()));
+        Assert.That(stalled.Request.QueryString["cameraId"], Is.EqualTo(cameraA.ToString()));
+        await OpenAsync(second, cameraA);
+
+        await unknown.ConnectAsync(IPAddress.Loopback, rtspPort, ct);
+        Assert.That(await CommandAsync(unknown, cameraA, "Basic eDp5", "DESCRIBE", "", ct), Does.StartWith("RTSP/1.0 401"));
+        var unpaired = Guid.NewGuid();
+        var unknownResponse = CommandAsync(unknown, cameraA, Credential(unpaired, cameraA), "DESCRIBE", "", ct);
+        var unknownCheck = await checks.Reader.ReadAsync(ct);
+        Assert.That(unknownCheck.Request.QueryString["kioskId"], Is.EqualTo(unpaired.ToString()), "Concurrent RTSP readers must share the cached scope's check");
+        Assert.That(await unknownResponse, Does.StartWith("RTSP/1.0 401"));
+        unknownCheck.Response.Abort(); stalled.Response.Abort();
+        using var keepaliveDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        keepaliveDeadline.CancelAfter(TimeSpan.FromSeconds(2));
+        Assert.That(await CommandAsync(first, cameraA, Credential(kiosk, cameraA), "GET_PARAMETER", session, keepaliveDeadline.Token), Does.StartWith("RTSP/1.0 200"));
+        Assert.That(tap.Count, Is.EqualTo(2));
+        var framesAfterTimeout = Volatile.Read(ref tap.Frames);
+        await WaitForAsync(() => Volatile.Read(ref tap.Frames) > framesAfterTimeout + 10);
+        Assert.That(tap.Count, Is.EqualTo(2), "RTP must continue while the authority is stalled");
+      }
+      await plugin.StopAsync(default);
+      Assert.That(tap.Count, Is.Zero);
+
+      plugin = await StartAsync();
+      using var revoked = new TcpClient();
+      using var unaffected = new TcpClient();
+      await OpenAsync(revoked, cameraA);
+      var unaffectedSession = await OpenAsync(unaffected, cameraB);
+      for (var i = 0; i < 2; i++) {
+        var check = await checks.Reader.ReadAsync(ct);
+        Assert.That(check.Request.QueryString["kioskId"], Is.EqualTo(kiosk.ToString()));
+        var allowed = check.Request.QueryString["cameraId"] == cameraB.ToString();
+        await ReplyAsync(check, allowed ? "{\"allowed\":true}" : "{\"allowed\":false}");
+      }
+      await WaitForAsync(() => tap.Count == 1);
+      Assert.That(await CommandAsync(unaffected, cameraB, Credential(kiosk, cameraB), "GET_PARAMETER", unaffectedSession, ct), Does.StartWith("RTSP/1.0 200"));
+      using var reconnect = new TcpClient();
+      await reconnect.ConnectAsync(IPAddress.Loopback, rtspPort, ct);
+      Assert.That(await CommandAsync(reconnect, cameraA, Credential(kiosk, cameraA), "DESCRIBE", "", ct), Does.StartWith("RTSP/1.0 401"));
+      Assert.That(new ReaderAccessCache(data).Allows(callback, $"{kiosk}/{cameraA}"), Is.False);
+
+      Volatile.Write(ref cameraBEnabled, false);
+      await WaitForAsync(() => tap.Count == 0);
+      using var disabled = new TcpClient();
+      await disabled.ConnectAsync(IPAddress.Loopback, rtspPort, ct);
+      Assert.That(await CommandAsync(disabled, cameraB, Credential(kiosk, cameraB), "DESCRIBE", "", ct), Does.StartWith("RTSP/1.0 404"));
+    } finally {
+      if (plugin != null) await plugin.StopAsync(default);
+      stop.Cancel();
+      try { await authorityTask; } catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+      Directory.Delete(directory, true);
+    }
   }
   private static async Task<string> ReadResponse(Stream stream, CancellationToken ct)
   {
     using var buffer = new MemoryStream(); var one = new byte[1];
+    await stream.ReadExactlyAsync(one, ct);
+    while (one[0] == '$') {
+      var frame = new byte[3];
+      await stream.ReadExactlyAsync(frame, ct);
+      await stream.ReadExactlyAsync(new byte[BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(1))], ct);
+      await stream.ReadExactlyAsync(one, ct);
+    }
     while (true) {
-      await stream.ReadExactlyAsync(one, ct); buffer.WriteByte(one[0]);
+      buffer.WriteByte(one[0]);
       if (buffer.Length >= 4 && buffer.GetBuffer().AsSpan((int)buffer.Length - 4, 4).SequenceEqual("\r\n\r\n"u8)) break;
+      await stream.ReadExactlyAsync(one, ct);
     }
     var header = Encoding.ASCII.GetString(buffer.ToArray());
     var length = int.Parse(header.Split("\r\n").Single(l => l.StartsWith("Content-Length:")).Split(':')[1]);

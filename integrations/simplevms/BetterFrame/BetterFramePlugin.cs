@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -24,6 +25,8 @@ public sealed partial class BetterFramePlugin : IPlugin, IPluginSettings, IPlugi
   private ListenerSettings ListenerConfiguration() => new(RtspBindAddress(Config("listenAddress", "127.0.0.1")), int.Parse(Config("rtspPort", "8554")), Config("tlsCertificate"), Config("tlsKey"), Config("httpListenUrl", "http://127.0.0.1:8555"));
   private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
   private readonly object _gate = new();
+  private ConcurrentDictionary<(ConnectionCredentials Connection, string Scope), Lazy<Task>> _readerRefreshes = new();
+  private static readonly TimeSpan ReaderRefreshDelay = TimeSpan.FromSeconds(5);
   private bool _force;
   public PluginMetadata Metadata { get; } = new() { Id = "bettercorp-betterframe", Name = "BetterFrame", Version = "1.1.0", Description = "Browser pairing, event-driven NVR and display-group synchronization with native RTSP output" };
   public OneOf<Success, Error> Initialize(PluginContext context)
@@ -71,8 +74,9 @@ public sealed partial class BetterFramePlugin : IPlugin, IPluginSettings, IPlugi
   public async Task<OneOf<Success, Error>> StartAsync(CancellationToken ct)
   {
     _stop = CancellationTokenSource.CreateLinkedTokenSource(ct); var token = _stop.Token;
-    _rtsp = new NativeRtspServer(_context.StreamTap!, CanViewAsync, ViewerCredentials, ValidateViewerAsync, ViewerCameraMatches);
-    var http = new NativeHttpServer(_context, CanViewAsync, ValidateViewerAsync, ViewerCameraMatches);
+    _readerRefreshes = new();
+    _rtsp = new NativeRtspServer(_context.StreamTap!, CanViewAsync, ViewerCredentials, ValidateViewerAsync, ViewerCameraMatches, RevalidateViewerAsync);
+    var http = new NativeHttpServer(_context, CanViewAsync, ValidateViewerAsync, ViewerCameraMatches, RevalidateViewerAsync);
     var listeners = _listeners = ListenerConfiguration();
     var rtspRun = _rtsp.RunAsync(listeners.Bind, listeners.Port, listeners.Certificate, listeners.Key, token);
     var httpRun = http.RunAsync(listeners.Http, token);
@@ -166,7 +170,11 @@ public sealed partial class BetterFramePlugin : IPlugin, IPluginSettings, IPlugi
     if (camera.IsT1 || !camera.AsT0.Streams.Any(s => s.Profile == profile && s.IsRootStream)) return false;
     return (await FilterPolicyAsync([camera.AsT0], ct)).Count == 1;
   }
-  private async Task<bool> ValidateViewerAsync(string authorization, CancellationToken ct)
+  private Task<bool> ValidateViewerAsync(string authorization, CancellationToken ct) =>
+    CheckViewerAsync(authorization, false, ct);
+  private Task<bool> RevalidateViewerAsync(string authorization, CancellationToken ct) =>
+    CheckViewerAsync(authorization, true, ct);
+  private async Task<bool> CheckViewerAsync(string authorization, bool playing, CancellationToken ct)
   {
     try {
       var connection = CaptureConnection();
@@ -175,7 +183,8 @@ public sealed partial class BetterFramePlugin : IPlugin, IPluginSettings, IPlugi
       var split = decoded.IndexOf(':'); if (split < 0) return false;
       var username = decoded[..split]; var password = decoded[(split + 1)..];
       var prefix = connection.ViewerUsername + "/";
-      if (!username.StartsWith(prefix, StringComparison.Ordinal) || connection.ViewerPassword.Length < 16) return false;
+      if (!username.StartsWith(prefix, StringComparison.Ordinal) || connection.ViewerPassword.Length < 16
+        || connection.IntegrationToken.Length < 32) return false;
       var scope = username[prefix.Length..]; var parts = scope.Split('/');
       if (parts.Length != 2 || !Guid.TryParse(parts[0], out _) || !Guid.TryParse(parts[1], out _)) return false;
       var kioskId = parts[0]; var cameraId = parts[1];
@@ -184,24 +193,54 @@ public sealed partial class BetterFramePlugin : IPlugin, IPluginSettings, IPlugi
       if (!NativeRtspServer.ConstantEquals(password, expected)) return false;
       var destination = Authority(connection.CallbackUrl);
       if (!destination.AbsolutePath.EndsWith("/events", StringComparison.Ordinal)) return false;
+      var stop = _stop?.Token ?? ct;
+      var refreshes = _readerRefreshes;
+      var refresh = refreshes.GetOrAdd((connection, scope), key => new Lazy<Task>(() => {
+        var task = Task.Run(() => RefreshViewerAsync(connection, destination, scope, kioskId, cameraId, stop));
+        _ = RetireReaderRefreshAsync(refreshes, key, task, stop);
+        return task;
+      })).Value;
+      var cached = _access.Decision(destination.AbsoluteUri, scope);
+      // A known reader uses the durable decision. Only a first-time reader needs a live positive reply.
+      if (cached.HasValue || playing) return cached == true;
+      await refresh.WaitAsync(ct);
+      return CaptureConnection() == connection && _access.Allows(destination.AbsoluteUri, scope);
+    } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+    catch { return false; }
+  }
+  private static async Task RetireReaderRefreshAsync(
+    ConcurrentDictionary<(ConnectionCredentials Connection, string Scope), Lazy<Task>> refreshes,
+    (ConnectionCredentials Connection, string Scope) key, Task refresh, CancellationToken stop)
+  {
+    try {
+      await refresh;
+      await Task.Delay(ReaderRefreshDelay, stop);
+    } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    finally { refreshes.TryRemove(key, out _); }
+  }
+  private async Task RefreshViewerAsync(ConnectionCredentials connection, Uri destination, string scope, string kioskId, string cameraId, CancellationToken stop)
+  {
+    try {
+      stop.ThrowIfCancellationRequested();
       var address = new UriBuilder(destination) { Path = destination.AbsolutePath[..^6] + "access", Query = "kioskId=" + Uri.EscapeDataString(kioskId) + "&cameraId=" + Uri.EscapeDataString(cameraId) };
       using var request = new HttpRequestMessage(HttpMethod.Get, address.Uri);
       request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", connection.IntegrationToken);
       var generation = _access.Generation;
-      try {
-        using var response = await _http.SendAsync(request, ct);
-        if ((int)response.StatusCode is 401 or 403 or 404) { _access.Record(destination.AbsoluteUri, scope, false, generation); return false; }
+      using var response = await _http.SendAsync(request, stop);
+      bool allowed;
+      if ((int)response.StatusCode is 401 or 403 or 404) allowed = false;
+      else {
         response.EnsureSuccessStatusCode();
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-        var allowed = json.RootElement.GetProperty("allowed").GetBoolean();
-        return _access.Record(destination.AbsoluteUri, scope, allowed, generation);
-      } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-      catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
-        // A valid signed credential can reuse a durable grant during an authority outage.
-        return _access.Allows(destination.AbsoluteUri, scope);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(stop));
+        allowed = json.RootElement.GetProperty("allowed").GetBoolean();
       }
-    } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-    catch { return false; }
+      stop.ThrowIfCancellationRequested();
+      if (CaptureConnection() == connection) _access.Record(destination.AbsoluteUri, scope, allowed, generation);
+    } catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or KeyNotFoundException) {
+      // An unavailable authority or invalid reply does not change the last verified decision.
+    } catch (Exception error) {
+      _context.LoggerFactory.CreateLogger("BetterFrame").LogWarning(error, "Unable to persist the recorder reader decision");
+    }
   }
   private static bool ViewerCameraMatches(string authorization, Guid cameraId)
   {
@@ -213,7 +252,10 @@ public sealed partial class BetterFramePlugin : IPlugin, IPluginSettings, IPlugi
   }
   public async Task<OneOf<Success, Error>> StopAsync(CancellationToken ct)
   {
-    _stop?.Cancel(); try { await Task.WhenAll(_tasks).WaitAsync(ct); } catch (OperationCanceledException) { }
+    _stop?.Cancel();
+    try { await Task.WhenAll(_tasks).WaitAsync(ct); } catch (OperationCanceledException) { }
+    var refreshes = _readerRefreshes.Values.Where(refresh => refresh.IsValueCreated).Select(refresh => refresh.Value);
+    try { await Task.WhenAll(refreshes).WaitAsync(ct); } catch (OperationCanceledException) { }
     _stop?.Dispose(); _stop = null; return new Success();
   }
   private static readonly (string Key, string Label, string Type, string Default)[] Fields = [

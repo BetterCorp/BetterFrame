@@ -13,7 +13,8 @@ namespace BetterCorp.BetterFrame;
 
 /// <summary>Bounded native RTSP/TCP output. One StreamTap lease per viewer; no second camera capture.</summary>
 public sealed class NativeRtspServer(IStreamTap tap, Func<Guid, string, CancellationToken, Task<bool>> authorize, Func<(string User, string Password)> credentials,
-  Func<string, CancellationToken, Task<bool>>? validateCredentials = null, Func<string, Guid, bool>? cameraScope = null)
+  Func<string, CancellationToken, Task<bool>>? validateCredentials = null, Func<string, Guid, bool>? cameraScope = null,
+  Func<string, CancellationToken, Task<bool>>? revalidateCredentials = null)
 {
   private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _sessions = new();
   private readonly SemaphoreSlim _slots = new(64);
@@ -74,7 +75,8 @@ public sealed class NativeRtspServer(IStreamTap tap, Func<Guid, string, Cancella
             var (user, password) = credentials();
             var expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password));
             var actual = request.Headers.GetValueOrDefault("Authorization", "");
-            if (validateCredentials != null ? !await validateCredentials(actual, lease.Token) : password.Length < 16 || !ConstantEquals(actual, expected)) {
+            var validate = capture != null ? revalidateCredentials ?? validateCredentials : validateCredentials;
+            if (validate != null ? !await validate(actual, lease.Token) : password.Length < 16 || !ConstantEquals(actual, expected)) {
               await Send(cseq, 401, "WWW-Authenticate: Basic realm=\"BetterFrame\"\r\n"); continue;
             }
             if (request.Method == "OPTIONS") { await Send(cseq, 200, "Public: OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN\r\n"); continue; }
@@ -104,7 +106,7 @@ public sealed class NativeRtspServer(IStreamTap tap, Func<Guid, string, Cancella
               continue;
             }
             if (!setup || request.Headers.GetValueOrDefault("Session", "").Split(';')[0] != sessionId) { await Send(cseq, 454); continue; }
-            if (!await authorize(cameraId, profile, lease.Token)) { await Send(cseq, 404); break; }
+            if ((cameraScope != null && !cameraScope(actual, cameraId)) || !await authorize(cameraId, profile, lease.Token)) { await Send(cseq, 404); break; }
             if (request.Method == "PLAY" && capture != null && sending == null) {
               await Send(cseq, 200, $"Session: {sessionId}\r\nRange: npt=0.000-\r\n");
               sending = Task.WhenAll(PumpAsync(stream, capture, writeGate, lease), RevalidateAsync(actual, cameraId, profile, lease));
@@ -125,9 +127,10 @@ public sealed class NativeRtspServer(IStreamTap tap, Func<Guid, string, Cancella
   private async Task RevalidateAsync(string authorization, Guid cameraId, string profile, CancellationTokenSource lease)
   {
     try {
+      var validate = revalidateCredentials ?? validateCredentials;
       while (!lease.IsCancellationRequested) {
         await Task.Delay(TimeSpan.FromSeconds(10), lease.Token);
-        if ((validateCredentials != null && !await validateCredentials(authorization, lease.Token)) || !await authorize(cameraId, profile, lease.Token)) break;
+        if ((validate != null && !await validate(authorization, lease.Token)) || !await authorize(cameraId, profile, lease.Token)) break;
       }
     } finally { lease.Cancel(); }
   }

@@ -17,7 +17,11 @@ public sealed class ReaderAccessCache
     _scopes = File.Exists(_path) ? JsonSerializer.Deserialize<Dictionary<string, bool>>(File.ReadAllText(_path)) ?? [] : [];
   }
   private static string Key(string authority, string scope) => authority + "\n" + scope;
-  public bool Allows(string authority, string scope) { lock (_gate) return _scopes.GetValueOrDefault(Key(authority, scope)); }
+  public bool Allows(string authority, string scope) => Decision(authority, scope) == true;
+  public bool? Decision(string authority, string scope)
+  {
+    lock (_gate) return _scopes.TryGetValue(Key(authority, scope), out var allowed) ? allowed : null;
+  }
   public bool Record(string authority, string scope, bool allowed, long? generation = null)
   {
     lock (_gate) {

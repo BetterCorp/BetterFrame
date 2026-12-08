@@ -181,6 +181,10 @@ jobs:
             cargo test --locked --bin betterframe-client windows_browser_and_visibility_regression -- --ignored --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "Windows browser regression failed on pass $_" }
           }
+      - name: Windows hostname routing through the kiosk renderer
+        working-directory: client
+        timeout-minutes: 3
+        run: cargo test --locked --bin betterframe-client windows_hostname_routing_regression -- --ignored --test-threads=1
       - name: Build and verify MSI startup lifecycle
         working-directory: client
         env:

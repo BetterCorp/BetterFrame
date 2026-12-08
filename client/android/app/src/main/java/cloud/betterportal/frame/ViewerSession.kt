@@ -154,6 +154,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
     private val store = ProtectedStore(app)
     private val trustedCas = TrustedCas(app)
     private var trustReport = JSONObject()
+    private var hostnameReport: JSONObject? = null
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadScheduledExecutor()
     // Projection is independent of potentially slow network I/O, so local touch/remote actions stay responsive.
@@ -291,6 +292,10 @@ class ViewerSession internal constructor(context: Context, private val listener:
                 kioskKey = state.optJSONObject("identity")?.textValue("kiosk_key") ?: ""
                 layoutId = state.optString("layout_id").takeIf { it.isNotBlank() }
                 persist()
+                hostnameReport = null
+                val savedHostnamePolicy = state.optJSONObject("hostname_policy")
+                if (savedHostnamePolicy != null && kioskKey.isNotEmpty()) applyHostnamePolicy(savedHostnamePolicy)
+                else if (HostnamePlayback.hasOverrides()) HostnamePlayback.apply(HostnamePlayback.emptyPolicy(), origin, ::active)
                 if (!state.optBoolean("blocked")) emitPlan()
                 else status(state.optString("block_reason", AUTH_REJECTED))
                 idleLoop?.cancel(false)
@@ -753,6 +758,19 @@ class ViewerSession internal constructor(context: Context, private val listener:
         return report
     }
 
+    private fun applyHostnamePolicy(policy: JSONObject) {
+        if (hostnameReport?.optString("revision") == policy.optString("revision") &&
+            hostnameReport?.optString("state") == "applied") return
+        val report = HostnamePlayback.apply(policy, serverUrl, ::active)
+        ensureActive()
+        hostnameReport = report
+        if (report.optString("state") == "applied") {
+            state.put("hostname_policy", policy)
+            persist()
+            emitPlan()
+        }
+    }
+
     private fun heartbeat(): Boolean {
         trustReport = syncTrustedCas(state.optJSONArray("trusted_cas") ?: state.optString("bundle").takeIf { it.isNotBlank() }?.let { JSONObject(it).optJSONArray("trusted_cas") } ?: JSONArray())
         val metrics = app.resources.displayMetrics
@@ -760,7 +778,8 @@ class ViewerSession internal constructor(context: Context, private val listener:
             .put("width_px", metrics.widthPixels).put("height_px", metrics.heightPixels))
         return request("/api/kiosk/heartbeat", JSONObject().put("displays", displays).put("capabilities", capabilities())
             .put("kiosk_app_version", BuildConfig.VERSION_NAME).put("os_version", "Android ${Build.VERSION.RELEASE}")
-            .put("bundle_version", state.optString("bundle_version")).put("trusted_ca_status", trustReport)).use {
+            .put("bundle_version", state.optString("bundle_version")).put("trusted_ca_status", trustReport)
+            .put("hostname_policy_status", hostnameReport)).use {
                 profileVerified = false
                 if (!authorized(it)) return@use false
                 // A dropped response body is a transport failure, not evidence
@@ -777,6 +796,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
                         state.put("trusted_cas", cas); persist()
                         trustReport = syncTrustedCas(cas)
                     }
+                    response.optJSONObject("hostname_policy")?.let { applyHostnamePolicy(it) }
                     profileVerified = true
                     true
                 }
@@ -918,6 +938,8 @@ class ViewerSession internal constructor(context: Context, private val listener:
                         for (name in listOf("uri", "fallbackUri")) camera.optString(name).takeIf { it.isNotBlank() && it != "null" }?.let { value ->
                             val resolved = NativeCore.cameraUri(value, username, encrypted, snapshot.encryptKey)
                             camera.put(name, resolved ?: JSONObject.NULL)
+                            val hostname = resolved?.let { android.net.Uri.parse(it).host }
+                            camera.put(name + "Destination", hostname?.let(HostnamePlayback::target) ?: JSONObject.NULL)
                         }
                         camera.remove("username"); camera.remove("encryptedPassword")
                         if (camera.isNull("uri")) {
@@ -1017,5 +1039,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
         }
     }
 
-    private fun capabilities() = JSONArray(listOf("android", "android-viewer", "android-viewer-v1", "android-standby-v1", "rtsp", "web", "html", "touch", "dpad"))
+    private fun capabilities() = JSONArray(listOf("android", "android-viewer", "android-viewer-v1", "android-standby-v1", "rtsp", "web", "html", "touch", "dpad")).apply {
+        if (HostnamePlayback.supported()) put("hostname-overrides-v1")
+    }
 }

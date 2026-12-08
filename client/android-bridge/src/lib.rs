@@ -232,3 +232,56 @@ mod tests {
         assert!(camera_uri("file:///secret", None, None, None).is_none());
     }
 }
+
+// One listener per Android app process. Browser requests use it only for the
+// exact approved hostnames passed to AndroidX WebKit.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_cloud_betterportal_frame_NativeCore_hostnameProxy(
+    mut env: JNIEnv,
+    _object: JObject,
+    raw: JString,
+    server: JString,
+) -> jstring {
+    let raw = read(&mut env, &raw);
+    let server = read(&mut env, &server);
+    let value = match android_hostname_proxy(raw.as_deref().unwrap_or(""), server.as_deref().unwrap_or("")) {
+        Ok(value) => value,
+        Err(error) => serde_json::json!({ "error": error }),
+    };
+    output(&mut env, Some(value.to_string()))
+}
+
+fn android_hostname_proxy(raw: &str, server: &str) -> Result<serde_json::Value, String> {
+    use betterframe_client_core::{hostname_policy::HostnamePolicy, hostname_proxy::HostnameProxy};
+    use std::sync::{Mutex, OnceLock};
+    static PROXY: Mutex<Option<HostnameProxy>> = Mutex::new(None);
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+
+    let policy: HostnamePolicy = serde_json::from_str(raw).map_err(|_| "Invalid hostname policy")?;
+    let routes = policy.routes().map_err(str::to_string)?;
+    let server = url::Url::parse(server).map_err(|_| "Invalid coordinator URL")?;
+    if server.host_str().is_some_and(|host| routes.destination(host).is_some()) {
+        return Err("The coordinator hostname cannot be overridden".into());
+    }
+    let hosts: std::collections::BTreeMap<_, _> = routes.hostnames()
+        .filter_map(|host| routes.destination(host).map(|target| (host.to_string(), target.to_string())))
+        .collect();
+    let mut slot = PROXY.lock().map_err(|_| "Hostname proxy is unavailable")?;
+    let address = match slot.as_ref() {
+        Some(proxy) => {
+            proxy.replace_routes(routes);
+            Some(proxy.address())
+        }
+        None if hosts.is_empty() => None,
+        None => {
+            let runtime = RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2).enable_all().build().map_err(|error| error.to_string()));
+            let proxy = runtime.as_ref().map_err(Clone::clone)?
+                .block_on(HostnameProxy::start(routes)).map_err(|error| error.to_string())?;
+            let address = proxy.address();
+            *slot = Some(proxy);
+            Some(address)
+        }
+    };
+    Ok(serde_json::json!({ "proxy": address.map(|address| address.to_string()), "routes": hosts }))
+}

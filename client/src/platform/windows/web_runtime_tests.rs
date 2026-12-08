@@ -520,3 +520,61 @@ fn windows_browser_and_visibility_regression() {
     assert_eq!(windows(), 0);
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and WebView2"]
+fn windows_hostname_routing_regression() {
+    gstreamer::init().unwrap();
+    let fixture = Fixture::new();
+    let directory = std::env::temp_dir().join(format!("bf-hostname-regression-{}", std::process::id()));
+    unsafe {
+        std::env::set_var("PROGRAMDATA", &directory);
+        std::env::set_var("LOCALAPPDATA", directory.join("local"));
+    }
+    ensure_secure_state_dir().unwrap();
+    fs::create_dir_all(webview_data_dir()).unwrap();
+    let port = url::Url::parse(&fixture.root).unwrap().port().unwrap();
+    let mut state = ClientState::unpaired(&fixture.root);
+    state.kiosk_key = Some("fixture-key".into());
+    update_state(|s| { *s = state; Ok(()) }).unwrap();
+    let policy = serde_json::from_value(serde_json::json!({
+        "revision": "b".repeat(64),
+        "rules": [{"hostname":"betterframe-native-fixture.invalid","kind":"ip","value":"127.0.0.1"}]
+    })).unwrap();
+    assert!(hostname_overrides::accept(&policy, &fixture.root).unwrap());
+    hostname_overrides::restore(&fixture.root).unwrap();
+    assert!(std::net::TcpStream::connect(("betterframe-native-fixture.invalid", port)).is_err());
+
+    let report = query_native_displays().remove(0).report;
+    unsafe {
+        let name = wide("BetterFrameWindowsKiosk");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(renderer::window_proc),
+            hInstance: GetModuleHandleW(null()),
+            lpszClassName: name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        assert_ne!(RegisterClassW(&class), 0);
+    }
+    let bundle: KioskBundle = serde_json::from_value(serde_json::json!({
+        "kiosk_id":"fixture","kiosk_name":"Hostname fixture","version":"1","displays":[{
+            "id":"display","physical_index":report.index,"name":report.name,"width_px":1280,"height_px":720,
+            "idle_timeout_seconds":0,"sleep_timeout_seconds":0,"layouts":[{
+                "id":"layout","name":"Routing","grid_cols":1,"grid_rows":1,"is_default":true,
+                "cells":[{"view_id":"mapped","row":0,"col":0,"row_span":1,"col_span":1,"content_type":"web",
+                    "web_url":format!("http://betterframe-native-fixture.invalid:{port}/scoped-hostname")}]
+            }]
+        }],"cameras":[]
+    })).unwrap();
+    save_bundle(&bundle).unwrap();
+    renderer::reconcile_windows().unwrap();
+    wait(|| fixture.count("/scoped-hostname") > 0);
+    hostname_overrides::update_report();
+    assert_eq!(hostname_overrides::report().unwrap()["state"], "applied");
+    assert!(std::net::TcpStream::connect(("betterframe-native-fixture.invalid", port)).is_err());
+
+    let handles: Vec<_> = WINDOWS.get().unwrap().lock().unwrap().keys().copied().collect();
+    for hwnd in handles {
+        unsafe { DestroyWindow(hwnd); }
+    }
+}

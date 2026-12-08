@@ -17,6 +17,7 @@ pub(super) fn run_app() -> Result<(), String> {
     fs::create_dir_all(webview_data_dir())
         .map_err(|error| format!("create WebView2 data directory: {error}"))?;
     gstreamer::init().map_err(|error| format!("GStreamer initialization failed: {error}"))?;
+    hostname_overrides::restore(&load_state().server_url)?;
 
     unsafe {
         let class_name = wide("BetterFrameWindowsKiosk");
@@ -122,6 +123,7 @@ pub(super) unsafe extern "system" fn window_proc(
                     if let Err(error) = reconcile_windows() { warn!("reconcile windows: {error}"); }
                 }
             });
+            hostname_overrides::update_report();
             super::web_runtime::tick();
             0
         }
@@ -508,10 +510,11 @@ fn create_webview(hwnd: HWND, spec: &WebCellSpec, state: &ClientState) -> Result
             .with_initialization_script(script)
             .with_devtools(false);
         let mut authenticated_load = None;
-        if let Some(profile) =
-            ablesign_profile_name(spec.url.as_deref(), spec.local_storage.as_ref())
-        {
-            builder = builder.with_profile_name(profile);
+        let profile = ablesign_profile_name(spec.url.as_deref(), spec.local_storage.as_ref());
+        let routing = hostname_overrides::profile(profile.as_deref())?;
+        if let Some(profile) = profile { builder = builder.with_profile_name(profile); }
+        if let Some(routing) = routing.as_ref() {
+            builder = builder.with_browser_extensions_enabled(true).with_extensions_path(routing.path.clone());
         }
         if let Some(url) = &spec.url {
             if same_origin(url, &state.server_url) {
@@ -523,14 +526,14 @@ fn create_webview(hwnd: HWND, spec: &WebCellSpec, state: &ClientState) -> Result
                             .map_err(|error| error.to_string())?,
                     );
                     authenticated_load = Some((url, headers));
-                } else {
+                } else if routing.is_none() {
                     builder = builder.with_url(url);
                 }
-            } else {
+            } else if routing.is_none() {
                 builder = builder.with_url(url);
             }
         } else if let Some(html) = &spec.html {
-            builder = builder.with_html(html);
+            if routing.is_none() { builder = builder.with_html(html); }
         } else {
             return Err("web cell has no URL or HTML".to_string());
         }
@@ -538,11 +541,13 @@ fn create_webview(hwnd: HWND, spec: &WebCellSpec, state: &ClientState) -> Result
             .build_as_child(&NativeWindowHandle(hwnd))
             .map_err(|error| error.to_string())?;
         if spec.overlay { raise_overlay(&view); }
-        if let Some((url, headers)) = authenticated_load {
-            view.load_url_with_headers(url, headers)
-                .map_err(|error| error.to_string())?;
+        let mut entry = super::web_runtime::Entry::new(view, events, spec.cell.as_ref(), &spec.layout, &spec.display, state, spec.bounds);
+        if let Some(routing) = routing {
+            entry.defer_hostname_load(routing, spec.url.clone(), spec.html.clone(), authenticated_load.map(|(_, headers)| headers));
+        } else if let Some((url, headers)) = authenticated_load {
+            entry.load_url_with_headers(url, headers).map_err(|error| error.to_string())?;
         }
-        Ok(super::web_runtime::Entry::new(view, events, spec.cell.as_ref(), &spec.layout, &spec.display, state, spec.bounds))
+        Ok(entry)
     })
 }
 

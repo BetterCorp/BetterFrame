@@ -194,6 +194,7 @@ class CameraTile(context: Context, cell: JSONObject, onExpand: () -> Unit) : Vie
                 }
             })
             val source = RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(10_000)
+                .setSocketFactory(HostnamePlayback.cameraSockets)
                 .createMediaSource(MediaItem.fromUri(uri))
             next.setMediaSource(source)
             next.prepare()

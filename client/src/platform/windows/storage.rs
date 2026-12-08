@@ -186,6 +186,7 @@ fn complete_demo_exit_at(directory: &std::path::Path, browser: &std::path::Path,
     })?;
     let trust = directory.join("trusted-cas.json");
     if trust.exists() { fs::remove_file(trust).map_err(|error| error.to_string())?; }
+    super::hostname_overrides::clear(directory)?;
     let bundle = directory.join("bundle.json");
     if bundle.exists() { fs::remove_file(bundle).map_err(|error| error.to_string())?; }
     if browser.exists() { fs::remove_dir_all(browser).map_err(|error| error.to_string())?; }

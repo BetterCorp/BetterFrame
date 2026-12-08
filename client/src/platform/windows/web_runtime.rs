@@ -50,8 +50,16 @@ impl Sequence {
     }
 }
 
+struct DeferredHostnameLoad {
+    routing: super::hostname_overrides::ProfileRouting,
+    url: Option<String>,
+    html: Option<String>,
+    headers: Option<wry::http::HeaderMap>,
+}
+
 pub(super) struct Entry {
     view: WebView,
+    deferred_hostname_load: Option<DeferredHostnameLoad>,
     pub events: Events,
     auth: Option<Sequence>,
     config: Option<SmartUrlConfig>,
@@ -107,6 +115,7 @@ impl Entry {
         let config = cell.and_then(|c| c.smart_url.clone());
         Self {
             view,
+            deferred_hostname_load: None,
             events,
             auth: config.as_ref().map(|c| Sequence::new(0, c.steps.clone())),
             config,
@@ -223,7 +232,28 @@ impl Entry {
             s.navigation(now);
         }
     }
+    pub(super) fn defer_hostname_load(
+        &mut self,
+        routing: super::hostname_overrides::ProfileRouting,
+        url: Option<String>,
+        html: Option<String>,
+        headers: Option<wry::http::HeaderMap>,
+    ) {
+        self.deferred_hostname_load = Some(DeferredHostnameLoad { routing, url, html, headers });
+    }
+
     fn tick(&mut self) {
+        if let Some(load) = self.deferred_hostname_load.as_ref() {
+            if !load.routing.ready() { return; }
+            let load = self.deferred_hostname_load.take().unwrap();
+            let result = match (load.url, load.headers, load.html) {
+                (Some(url), Some(headers), _) => self.view.load_url_with_headers(&url, headers),
+                (Some(url), None, _) => self.view.load_url(&url),
+                (None, _, Some(html)) => self.view.load_html(&html),
+                _ => return,
+            };
+            if let Err(error) = result { warn!("load after hostname routing: {error}"); }
+        }
         let now = self.started.elapsed();
         let events = std::mem::take(&mut *self.events.lock().unwrap());
         for event in events {

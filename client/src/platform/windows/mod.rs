@@ -74,6 +74,7 @@ mod host;
 mod renderer;
 mod storage;
 mod trusted_cas;
+mod hostname_overrides;
 mod web_runtime;
 
 use host::*;
@@ -443,9 +444,10 @@ async fn run_agent(server_url: String, app: Arc<Mutex<Option<Child>>>) -> Result
                 let snapshot = state.lock().unwrap().clone();
                 if let Some(key) = snapshot.kiosk_key.as_deref() {
                     match heartbeat(&snapshot.server_url, key, &snapshot).await {
-                        Ok(next) => {
-                            if tokio::task::spawn_blocking(trusted_cas::reconcile_cached).await.unwrap_or(false) {
-                                if let Err(error) = restart_app(&app_for_trust) { warn!("restart renderer after CA change: {error}"); }
+                        Ok((next, routing_changed)) => {
+                            let trust_changed = tokio::task::spawn_blocking(trusted_cas::reconcile_cached).await.unwrap_or(false);
+                            if trust_changed || routing_changed {
+                                if let Err(error) = restart_app(&app_for_trust) { warn!("restart renderer after network settings changed: {error}"); }
                             }
                             match update_state(|latest| {
                                 latest.managed_config_applied_version = next.managed_config_applied_version;
@@ -589,7 +591,7 @@ async fn pair(server_url: &str) -> Result<ClientState, String> {
                 .json(&serde_json::json!({
                     "proposed_name": hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "Windows Kiosk".to_string()),
                     "hardware_model": "Windows Desktop", "firmware_target": "windows-x64",
-                    "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select", "web-action-groups-v1"],
+                    "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select", "web-action-groups-v1", "hostname-overrides-v1"],
                     "managed_image": false, "secure_claim": true
                 })).send().await.and_then(|response| response.error_for_status());
             let init = match response {
@@ -921,7 +923,7 @@ async fn heartbeat(
     server_url: &str,
     key: &str,
     state: &ClientState,
-) -> Result<ClientState, HeartbeatError> {
+) -> Result<(ClientState, bool), HeartbeatError> {
     let displays = query_displays();
     info!(
         "heartbeat reporting {} display(s): {}",
@@ -940,10 +942,11 @@ async fn heartbeat(
         .bearer_auth(key)
         .json(&serde_json::json!({
             "trusted_ca_status": trusted_cas::trust_report(),
+            "hostname_policy_status": hostname_overrides::report(),
             "bundle_version": state.bundle_version.as_deref(),
             "kiosk_app_version": kiosk_app_version(),
             "firmware_target": "windows-x64",
-            "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select", "web-action-groups-v1"],
+            "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select", "web-action-groups-v1", "hostname-overrides-v1"],
             "os_version": std::env::consts::OS,
             "os_update_compatibility": "windows-desktop",
             "displays": displays,
@@ -970,6 +973,8 @@ async fn heartbeat(
         .await
         .map_err(|e| HeartbeatError::Other(format!("heartbeat response: {e}")))?;
     if let Some(cas) = body.trusted_cas { save_trusted_cas(&cas).map_err(HeartbeatError::Other)?; }
+    let routing_changed = body.hostname_policy.as_ref().map(|policy| hostname_overrides::accept(policy, server_url))
+        .transpose().map_err(HeartbeatError::Other)?.unwrap_or(false);
     let mut next = state.clone();
     if let Some(pending) = body.pending_config {
         match apply_pending_config(&pending) {
@@ -982,7 +987,7 @@ async fn heartbeat(
             }
         }
     }
-    Ok(next)
+    Ok((next, routing_changed))
 }
 
 async fn report_layout_change(

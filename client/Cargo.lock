@@ -195,6 +195,7 @@ dependencies = [
  "betterframe-client-core",
  "jni",
  "serde_json",
+ "tokio",
  "url",
 ]
 

@@ -40,7 +40,8 @@ internal class WebTile(context: Context, cell: JSONObject, private val onActivit
     private var navigationRevision = 0
     private val html = content.optString("html").takeUnless { it.isBlank() || it == "null" }
     private val url = content.optString("url")
-    private val htmlBase = content.optString("baseUrl").takeIf {
+    private val offlineHtml = html != null && !BrowserProfiles.supported()
+    private val htmlBase = if (offlineHtml) "https://$profileName.invalid/" else content.optString("baseUrl").takeIf {
         origin(it)?.let { candidate -> Uri.parse(candidate).host?.endsWith(".invalid") == true } == true
     } ?: "https://bf-html.invalid/"
     private val initialOrigin = if (html != null) origin(htmlBase) else origin(url)
@@ -168,7 +169,7 @@ internal class WebTile(context: Context, cell: JSONObject, private val onActivit
             status.text = "Web content needs an HTTP or HTTPS URL"
             return
         }
-        if (!BrowserProfiles.supported()) {
+        if (!BrowserProfiles.supported() && !offlineHtml) {
             stopLoadingFeedback()
             status.text = "Update Android System WebView for isolated web sessions"
             return
@@ -183,13 +184,14 @@ internal class WebTile(context: Context, cell: JSONObject, private val onActivit
                     }
             }
             browser = web
-            val profile = BrowserProfiles.bind(web, profileName)
+            val cookies = if (offlineHtml) CookieManager.getInstance() else BrowserProfiles.bind(web, profileName).cookieManager
             web.setBackgroundColor(Color.BLACK)
             web.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
+                blockNetworkLoads = offlineHtml
                 @Suppress("DEPRECATION")
                 allowFileAccessFromFileURLs = false
                 @Suppress("DEPRECATION")
@@ -203,7 +205,7 @@ internal class WebTile(context: Context, cell: JSONObject, private val onActivit
                 // Keep default offscreen preraster disabled: extra raster tiles consume
                 // memory without helping this grid of already visible WebViews.
             }
-            profile.cookieManager.setAcceptThirdPartyCookies(web, false)
+            cookies.setAcceptThirdPartyCookies(web, false)
             web.isFocusable = interactive
             web.isFocusableInTouchMode = interactive
             if (!interactive) web.setOnTouchListener { _, _ -> true }

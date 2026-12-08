@@ -11,6 +11,7 @@ use std::{
 };
 
 struct Sample {
+    document: String,
     phase: String,
     entity: usize,
     storage: Vec<Option<String>>,
@@ -39,10 +40,12 @@ impl Fixture {
                     thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                let records = records.clone();
+                thread::spawn(move || {
                 stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or_default() == 0 { continue; }
+                if reader.read_line(&mut line).unwrap_or_default() == 0 { return; }
                 let target = line.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let mut cookie = None;
                 loop {
@@ -67,7 +70,17 @@ impl Fixture {
                         let entity = entity.parse::<usize>().unwrap();
                         let template = r#"<script>
 const entity = '__ENTITY__';
+const documentKey = Date.now().toString(36) + Math.random().toString(36).slice(2);
 let db;
+window.getFixture = async (path) => {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try { return await fetch(path); }
+    catch (error) {
+      if (attempt === 3) throw new Error(path + ': ' + error.message);
+      await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+};
 function request(action) {
   return new Promise((resolve, reject) => {
     action.onsuccess = () => resolve(action.result ?? null);
@@ -81,7 +94,7 @@ window.report = async (phase) => {
     await request(db.transaction('values').objectStore('values').get('who')),
     match ? await match.text() : null
   ];
-  await fetch('/sample/' + phase + '/' + entity + '?values=' + encodeURIComponent(JSON.stringify(data)));
+  await getFixture('/sample/' + phase + '/' + entity + '?document=' + documentKey + '&values=' + encodeURIComponent(JSON.stringify(data)));
 };
 (async () => {
   const opening = indexedDB.open('bf-isolation', 1);
@@ -92,7 +105,7 @@ window.report = async (phase) => {
   sessionStorage.setItem('who', entity);
   await request(db.transaction('values', 'readwrite').objectStore('values').put(entity, 'who'));
   await (await caches.open('bf-isolation')).put('/profile-value', new Response(entity));
-  await fetch('/cookie/' + entity);
+  await getFixture('/cookie/' + entity);
   await report('ready');
 })().catch(err => fetch('/error?message=' + encodeURIComponent(String(err))));
 </script>"#;
@@ -102,23 +115,29 @@ window.report = async (phase) => {
                         let entity = entity.parse::<usize>().unwrap();
                         headers = format!("Set-Cookie: bf_entity={entity}; Path=/; Max-Age=3600; HttpOnly\r\n");
                     }
-                    ["sample", phase, entity] => {
-                        let data = address.query_pairs().find(|(key, _)| key == "values").unwrap().1;
-                        records.lock().unwrap().push(Sample {
-                            phase: phase.to_string(),
-                            entity: entity.parse().unwrap(),
-                            storage: serde_json::from_str(&data).unwrap(),
-                            cookie,
-                        });
+                    ["sample", phase, entity] | ["auto-auth", phase, entity] => {
+                        let fields: std::collections::HashMap<_, _> = address.query_pairs().collect();
+                        let document = fields.get("document").map_or("", |value| value.as_ref());
+                        let data = fields.get("values").map_or("[]", |value| value.as_ref());
+                        let entity = entity.parse().unwrap();
+                        let mut records = records.lock().unwrap();
+                        if !records.iter().any(|sample: &Sample| sample.entity == entity
+                            && sample.phase == *phase && sample.document == document)
+                        {
+                            records.push(Sample {
+                                document: document.to_string(),
+                                phase: phase.to_string(),
+                                entity,
+                                storage: serde_json::from_str(data).unwrap(),
+                                cookie,
+                            });
+                        }
                     }
-                    ["auto-auth", entity] => records.lock().unwrap().push(Sample {
-                        phase: "auto-auth".into(), entity: entity.parse().unwrap(),
-                        storage: Vec::new(), cookie,
-                    }),
                     ["error"] => eprintln!("fixture browser error: {target}"),
                     _ => (),
                 }
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+                });
             }
         });
         Self { origin, samples, stop, worker: Some(worker) }
@@ -133,7 +152,7 @@ window.report = async (phase) => {
                 "row":0,"col":slot % 4,"row_span":1,"col_span":1,
                 "content_type":"web","web_url":format!("{}/page/{slot}", self.origin),
                 "smart_url":{"login_detect_url":"/page","session_check_interval_ms":0,"steps":[
-                    {"type":"javascript","script":format!("await fetch('/auto-auth/{slot}')")}
+                    {"type":"javascript","script":format!("await window.getFixture('/auto-auth/auto-auth/{slot}?document=' + documentKey)")}
                 ]},
             })).collect();
             json!({"id":format!("layout-{layout}"),"name":"Storage fixture","grid_cols":4,
@@ -165,6 +184,10 @@ window.report = async (phase) => {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let samples = self.samples.lock().unwrap();
+            eprintln!("received {:?} at browser test failure", samples.iter().map(|sample| (&sample.phase, sample.entity)).collect::<Vec<_>>());
+        }
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() { let _ = worker.join(); }
     }

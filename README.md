@@ -286,8 +286,8 @@ With a layout focused, press **F5**, **Ctrl+R**, or the browser **Refresh** key
 to clear its browser sessions
 and reopen its web views at their assigned URLs. Configured desktop login and
 on-load actions run again. Other layouts keep their browser sessions and
-cameras keep playing. On Android, web playback needs a WebView provider that supports
-multiple profiles.
+cameras keep playing. On Android, network web pages need a WebView provider that
+supports multiple profiles. Older providers can display offline HTML.
 
 ## App and OS updates
 

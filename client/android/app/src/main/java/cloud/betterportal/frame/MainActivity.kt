@@ -603,7 +603,7 @@ class MainActivity : Activity(), ViewerSession.Listener {
         val current = plan ?: return
         val names = current.optJSONArray("browserProfiles") ?: return
         val profiles = (0 until names.length()).map(names::getString).toSet()
-        if (profiles.isEmpty() || !BrowserProfiles.supported()) return
+        if (profiles.isEmpty()) return
         runCatching {
             for (id in tiles.keys.toList()) {
                 val tile = tiles[id]?.second as? WebTile ?: continue

@@ -294,19 +294,19 @@ class ViewerSmokeTest {
         val candidates = (0 until projected.length()).map { projected.getJSONObject(it) }
         val allocated = applyWebViewBudget(candidates)
         assertEquals(32, allocated.count { it.getString("kind") == "web" })
-        assertEquals(31, allocated.count { it.optString("message").startsWith("Conflicting web session") })
-        assertEquals("web", allocated[62].getString("kind"))
+        assertTrue("Same-origin profiles fill the browser budget", allocated.take(32).all { it.getString("kind") == "web" })
+        assertEquals("placeholder", allocated[62].getString("kind"))
         assertEquals("Web content limit reached; expand this tile to view", allocated[63].getString("message"))
         assertEquals("expand", allocated[63].getJSONObject("action").getString("type"))
         assertEquals("web", candidates[63].getString("kind")) // Allocation leaves the source plan intact.
 
-        // Removing an earlier eligible page promotes the unchanged last candidate on the next reconciliation.
+        // Removing an earlier page promotes the next candidate on reconciliation.
         val waiting = candidates.mapIndexed { index, cell ->
-            if (index == 32) JSONObject(cell.toString()).put("kind", "placeholder").put("web", JSONObject.NULL) else cell
+            if (index == 0) JSONObject(cell.toString()).put("kind", "placeholder").put("web", JSONObject.NULL) else cell
         }
         val refilled = applyWebViewBudget(waiting)
         assertEquals(32, refilled.count { it.getString("kind") == "web" })
-        assertEquals("web", refilled[63].getString("kind"))
+        assertEquals("web", refilled[32].getString("kind"))
         val expanded = JSONObject(NativeCore.renderPlan(bundle.toString(), null, "163")).getJSONArray("cells")
         assertEquals("web", applyWebViewBudget(listOf(expanded.getJSONObject(0))).single().getString("kind"))
 

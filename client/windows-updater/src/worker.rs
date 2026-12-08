@@ -1,10 +1,10 @@
 use crate::platform as os;
-use betterframe_client_core::update_policy::Policy;
+use betterframe_client_core::update_policy::{Policy, WINDOWS_UPDATE_PROGRESS_FILE};
 use betterframe_windows_updater::*;
 use serde::{Deserialize, Serialize};
 use std::{
     fs, os::windows::process::CommandExt, path::Path, process::Command, sync::atomic::Ordering,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
 
@@ -45,6 +45,43 @@ fn read<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 fn write<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     save(&os::root().join(name), value)
 }
+// Only the desktop notification is readable outside the protected updater
+// directory. Its lifetime is limited to this worker's active attempt.
+struct Progress {
+    path: std::path::PathBuf,
+    last_reported: Option<Instant>,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            path: os::install_dir().join(WINDOWS_UPDATE_PROGRESS_FILE),
+            last_reported: None,
+        }
+    }
+
+    fn set(&mut self, label: &str) {
+        let _ = save(&self.path, &label);
+        self.last_reported = Some(Instant::now());
+    }
+
+    fn download(&mut self, label: &str, received: u64, total: u64) {
+        if received == 0
+            || received >= total
+            || self.last_reported.is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            let percent = received.min(total) * 100 / total.max(1);
+            self.set(&format!("{label} — {percent}%"));
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 fn healthy(pending: &Pending) -> bool {
     let health: Result<Health, _> = os::read_state(&os::state_dir().join("runtime-health.json"));
     health.is_ok_and(|h| {
@@ -186,13 +223,19 @@ fn tick() -> Result<u64, Failure> {
         return Err(Failure::Other("rollback release version mismatch".into()));
     }
     validate_offer(&previous, "")?;
+    let mut progress = Progress::new();
     let previous_path = os::root().join("previous.msi");
     if verify_file(&previous_path, &previous, key).is_err() {
-        download(&client, &identity, &previous, &previous_path, key)?;
+        download(&client, &identity, &previous, &previous_path, key, |bytes| {
+            progress.download("Downloading rollback installer", bytes, previous.size_bytes);
+        })?;
     }
     os::validate_msi(&previous_path, &previous.version)?;
     let candidate_path = os::root().join("candidate.msi");
-    download(&client, &identity, &candidate, &candidate_path, key)?;
+    download(&client, &identity, &candidate, &candidate_path, key, |bytes| {
+        progress.download("Downloading BetterFrame update", bytes, candidate.size_bytes);
+    })?;
+    progress.set("Verifying BetterFrame update");
     os::validate_msi(&candidate_path, &candidate.version)?;
     // Recheck after download: a canceled rollout, changed pin/window, or yanked
     // artifact must not be installed using the earlier decision.
@@ -239,6 +282,7 @@ fn tick() -> Result<u64, Failure> {
         sessions: Vec::new(),
     };
     write("pending.json", &pending)?;
+    progress.set("Installing BetterFrame update");
     handoff()?;
     Ok(1)
 }

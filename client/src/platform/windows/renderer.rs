@@ -3,7 +3,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_KEYDOWN, GetDlgItem, IsWindowVisible, SetWindowTextW, SetWindowPos,
     HWND_TOP, SWP_NOACTIVATE, WS_CHILD, WS_VISIBLE, WS_TABSTOP, SW_SHOW, SW_HIDE,
 };
-use windows_sys::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_NOPREFIX, DT_WORDBREAK};
+use std::io::Read;
+use windows_sys::Win32::Graphics::Gdi::{
+    BLACK_BRUSH, DEFAULT_GUI_FONT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_WORDBREAK, GetStockObject,
+};
+use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_NOPREFIX};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CTLCOLORSTATIC, WM_SETFONT};
+
+pub(super) const UPDATE_BANNER: i32 = 1602;
 
 use super::*;
 
@@ -156,6 +163,12 @@ pub(super) unsafe extern "system" fn window_proc(
             if control != 0 && IsWindowVisible(control) != 0 { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(control); }
             0
         }
+        WM_CTLCOLORSTATIC if lparam != 0 && lparam == unsafe { GetDlgItem(hwnd, UPDATE_BANNER) } => unsafe {
+            let dc = wparam as HDC;
+            SetBkMode(dc, 1);
+            SetTextColor(dc, rgb(255, 255, 255));
+            GetStockObject(BLACK_BRUSH) as LRESULT
+        },
         WM_PAINT => {
             paint_window(hwnd);
             0
@@ -237,8 +250,47 @@ pub(super) fn paint_window(hwnd: HWND) {
             ShowWindow(control, if show_demo { SW_SHOW } else { SW_HIDE });
             if show_demo { SetWindowPos(control, HWND_TOP, 12, 12, 140, 44, SWP_NOACTIVATE); }
         }
+        paint_update_banner(hwnd, update_progress_label().as_deref());
         EndPaint(hwnd, &ps);
         confirm_runtime_health();
+    }
+}
+
+fn update_progress_label() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let install_dir = exe.parent()?.parent()?;
+    let path = install_dir.join(crate::core::update_policy::WINDOWS_UPDATE_PROGRESS_FILE);
+    let file = fs::File::open(path).ok()?;
+    let age = file.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+    if age > Duration::from_secs(60) {
+        return None;
+    }
+    serde_json::from_reader(file.take(1024)).ok()
+}
+
+pub(super) fn paint_update_banner(hwnd: HWND, label: Option<&str>) {
+    unsafe {
+        let mut banner = GetDlgItem(hwnd, UPDATE_BANNER);
+        let Some(label) = label else {
+            if banner != 0 { ShowWindow(banner, SW_HIDE); }
+            return;
+        };
+        let mut rect = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rect);
+        let width = (rect.right - 16).clamp(1, 330);
+        let height = 28;
+        let y = (rect.bottom - height - 8).max(0);
+        if banner == 0 {
+            banner = CreateWindowExW(
+                0, wide("STATIC").as_ptr(), null(), WS_CHILD | SS_CENTERIMAGE | SS_NOPREFIX,
+                8, y, width, height, hwnd, UPDATE_BANNER as HMENU, GetModuleHandleW(null()), null_mut(),
+            );
+            if banner == 0 { return; }
+            SendMessageW(banner, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as WPARAM, 0);
+        }
+        SetWindowTextW(banner, wide(label).as_ptr());
+        SetWindowPos(banner, HWND_TOP, 8, y, width, height, SWP_NOACTIVATE);
+        ShowWindow(banner, SW_SHOW);
     }
 }
 

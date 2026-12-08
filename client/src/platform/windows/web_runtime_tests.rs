@@ -279,6 +279,22 @@ fn windows_browser_and_visibility_regression() {
         4,
         "both blocks authenticate independently and on-load actions re-authenticate before continuing"
     );
+    let hwnd = *WINDOWS.get().unwrap().lock().unwrap().keys().next().unwrap();
+    renderer::paint_update_banner(hwnd, Some("Downloading BetterFrame update — 51%"));
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetWindowTextW, IsWindowVisible};
+        let banner = GetDlgItem(hwnd, renderer::UPDATE_BANNER);
+        assert_ne!(banner, 0);
+        assert_ne!(IsWindowVisible(banner), 0);
+        let mut text = [0; 128];
+        let count = GetWindowTextW(banner, text.as_mut_ptr(), text.len() as i32);
+        assert_eq!(
+            String::from_utf16_lossy(&text[..count as usize]),
+            "Downloading BetterFrame update — 51%"
+        );
+        renderer::paint_update_banner(hwnd, None);
+        assert_eq!(IsWindowVisible(banner), 0);
+    }
     let request = |group: &str| WebActionRequest {
         request_id: "native-test".into(),
         display_id: "display".into(),

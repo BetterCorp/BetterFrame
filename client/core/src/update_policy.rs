@@ -1,6 +1,8 @@
 //! Durable, non-secret update preferences; independent of enrollment state.
 use serde::{Deserialize, Serialize};
 
+pub const WINDOWS_UPDATE_PROGRESS_FILE: &str = "windows-update-progress.json";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Window {
     pub day: u8,

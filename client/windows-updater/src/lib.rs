@@ -15,6 +15,9 @@ use std::{
 
 pub const TARGET: &str = "windows-x64";
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+// Applies to the entire response body. A typical 80 MiB MSI takes more than
+// five minutes on a 2 Mbps link, and the rollback MSI needs the same budget.
+const MSI_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub const VERSION: &str = match option_env!("BF_BUILD_VERSION") {
     Some(v) => v,
     None => "0.1.0",
@@ -251,13 +254,15 @@ pub fn download(
     info: &Artifact,
     path: &Path,
     public_key: &str,
+    mut progress: impl FnMut(u64),
 ) -> Result<(), Failure> {
+    progress(0);
     let public = format!("/api/firmware/public/download/{}", info.release_id);
     let authenticated = format!("/api/kiosk/firmware/download/{}", info.release_id);
     let send = |route: &str, key: Option<&str>| -> Result<Response, Failure> {
         let mut request = client
             .get(endpoint(&identity.server_url, route)?)
-            .timeout(Duration::from_secs(300));
+            .timeout(MSI_DOWNLOAD_TIMEOUT);
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
@@ -285,11 +290,18 @@ pub fn download(
     let staged = path.with_extension("part");
     let result = (|| -> Result<(), String> {
         let mut file = fs::File::create(&staged).map_err(|e| e.to_string())?;
-        let size = std::io::copy(
-            &mut response.take(info.size_bytes.min(MAX_BYTES) + 1),
-            &mut file,
-        )
-        .map_err(|e| e.to_string())?;
+        let mut reader = response.take(info.size_bytes.min(MAX_BYTES) + 1);
+        let mut buffer = [0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            let count = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+            if count == 0 {
+                break;
+            }
+            file.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
+            size += count as u64;
+            progress(size);
+        }
         file.sync_all().map_err(|e| e.to_string())?;
         if size != info.size_bytes {
             return Err("MSI body size mismatch".into());
@@ -564,7 +576,14 @@ mod tests {
         };
         let root = temp();
         let path = root.join("verified.msi");
-        download(&client().unwrap(), &identity, &artifact, &path, &key).unwrap();
+        let mut received = Vec::new();
+        download(&client().unwrap(), &identity, &artifact, &path, &key, |bytes| {
+            received.push(bytes);
+        })
+        .unwrap();
+        assert_eq!(received.first(), Some(&0));
+        assert_eq!(received.last(), Some(&artifact.size_bytes));
+        assert!(received.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(fs::read(&path).unwrap(), b"package");
         let requests = thread.join().unwrap();
         assert!(requests[1].starts_with("GET /api/firmware/public/download/release-1"));
@@ -583,7 +602,7 @@ mod tests {
         let root = temp();
         let path = root.join("verified.msi");
         fs::write(&path, b"existing").unwrap();
-        assert!(download(&client().unwrap(), &identity, &artifact, &path, &key).is_err());
+        assert!(download(&client().unwrap(), &identity, &artifact, &path, &key, |_| {}).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"existing");
         assert!(!path.with_extension("part").exists());
         thread.join().unwrap();

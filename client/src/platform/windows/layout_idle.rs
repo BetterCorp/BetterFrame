@@ -1,50 +1,85 @@
-use std::cell::Cell;
+use std::ptr::null;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, HC_ACTION, HHOOK, MSLLHOOKSTRUCT,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetMessageW, HC_ACTION, HHOOK,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
     WindowFromPoint,
 };
 
-use super::{BundleDisplay, ClientState, KioskBundle, WINDOWS, load_state, resolve_bundle_display,
-    report_local_layout_changes, update_state};
+use super::{
+    BundleDisplay, ClientState, KioskBundle, WINDOWS, load_state, report_local_layout_changes,
+    resolve_bundle_display, update_state,
+};
 use crate::core::layout::active_layout;
 
-thread_local! {
-    static INPUT_READY: Cell<bool> = const { Cell::new(false) };
-}
+static INPUT_READY: AtomicBool = AtomicBool::new(false);
 
 pub(super) struct Input {
-    mouse: HHOOK,
-    keyboard: HHOOK,
+    thread_id: u32,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Input {
     pub(super) fn install() -> Option<Self> {
-        unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
-            let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(pointer_activity), module, 0);
-            let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_activity), module, 0);
-            let input = Self { mouse, keyboard };
-            if mouse == 0 || keyboard == 0 {
+        let (ready, result) = mpsc::sync_channel(0);
+        let worker = thread::Builder::new().name("BetterFrame input activity".into())
+            .spawn(move || dispatch_input(ready)).ok()?;
+        match result.recv_timeout(Duration::from_secs(2)) {
+            Ok(thread_id) => Some(Self { thread_id, worker: Some(worker) }),
+            Err(_) => {
                 tracing::warn!("Windows layout idle return requires mouse and keyboard activity tracking");
-                return None;
+                None
             }
-            INPUT_READY.with(|ready| ready.set(true));
-            Some(input)
         }
     }
 }
 
 impl Drop for Input {
     fn drop(&mut self) {
-        INPUT_READY.with(|ready| ready.set(false));
+        if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) } != 0 {
+            if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+        }
+    }
+}
+
+struct Hooks {
+    mouse: HHOOK,
+    keyboard: HHOOK,
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        INPUT_READY.store(false, Ordering::Release);
         unsafe {
             if self.mouse != 0 { UnhookWindowsHookEx(self.mouse); }
             if self.keyboard != 0 { UnhookWindowsHookEx(self.keyboard); }
+        }
+    }
+}
+
+fn dispatch_input(ready: mpsc::SyncSender<u32>) {
+    unsafe {
+        // A separate message loop keeps the hooks responsive during WebView creation.
+        let mut message = std::mem::zeroed();
+        PeekMessageW(&mut message, 0, 0, 0, PM_NOREMOVE);
+        let module = GetModuleHandleW(null());
+        let hooks = Hooks {
+            mouse: SetWindowsHookExW(WH_MOUSE_LL, Some(pointer_activity), module, 0),
+            keyboard: SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_activity), module, 0),
+        };
+        if hooks.mouse == 0 || hooks.keyboard == 0 { return; }
+        INPUT_READY.store(true, Ordering::Release);
+        if ready.send(GetCurrentThreadId()).is_err() { return; }
+        while GetMessageW(&mut message, 0, 0, 0) > 0 {
+            DispatchMessageW(&message);
         }
     }
 }
@@ -108,7 +143,7 @@ impl Clock {
 }
 
 pub(super) fn revert_idle_displays(bundle: &KioskBundle) -> Result<(), String> {
-    if !INPUT_READY.with(Cell::get) { return Ok(()); }
+    if !INPUT_READY.load(Ordering::Acquire) { return Ok(()); }
     let Some(windows) = WINDOWS.get() else { return Ok(()); };
     let state = load_state();
     let now = Instant::now();
@@ -150,6 +185,14 @@ mod tests {
                  "is_default": false, "resets_idle_timer": true, "cells": []}
             ]
         })).unwrap()
+    }
+
+    #[test]
+    fn windows_activity_listener_starts_and_stops() {
+        let listener = Input::install().expect("Windows input hooks should register");
+        assert!(INPUT_READY.load(Ordering::Acquire));
+        drop(listener);
+        assert!(!INPUT_READY.load(Ordering::Acquire));
     }
 
     #[test]

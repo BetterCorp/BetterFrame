@@ -1,6 +1,7 @@
 import { assertSimpleVmsWritable, simpleVmsLayoutAllowed } from "../simple-vms-access.js";
 import { removeSimpleVmsSource } from "../simple-vms.js";
 import { MAX_TRUSTED_CAS, type TrustedCa, type TrustedCaStatus } from "../trusted-cas.js";
+import { MAX_HOSTNAME_RULES, resolveHostnamePolicy, type HostnamePolicy, type HostnamePolicyReport, type HostnameRule, type HostnameTarget } from "../hostname-overrides.js";
 import type { OverlayTemplate } from "../overlays.js";
 import type { LogFilters, LogPage, LogSummary } from "../kiosk-log-view.js";
 /**
@@ -208,6 +209,91 @@ export class Repository {
   /** Ad-hoc transaction. */
   async transact<T>(fn: () => Promise<T>): Promise<T> {
     return this.adapter.transaction(fn);
+  }
+
+  async listHostnameDefaults(): Promise<HostnameRule[]> {
+    return this._all("SELECT hostname, kind, value FROM hostname_overrides ORDER BY hostname");
+  }
+
+  async listKioskHostnameOverrides(kioskId: string): Promise<HostnameRule[]> {
+    return this._all("SELECT hostname, kind, value FROM kiosk_hostname_overrides WHERE kiosk_id = ? ORDER BY hostname", [kioskId]);
+  }
+
+  async kioskHostnamePolicy(kioskId: string): Promise<HostnamePolicy> {
+    const rules = await this._all<HostnameRule>(`SELECT h.hostname, COALESCE(o.kind, h.kind) AS kind,
+      CASE WHEN o.kind IS NULL THEN h.value ELSE o.value END AS value
+      FROM hostname_overrides h LEFT JOIN kiosk_hostname_overrides o ON o.hostname = h.hostname AND o.kiosk_id = ?`, [kioskId]);
+    return resolveHostnamePolicy(rules, []);
+  }
+
+  async saveHostnameDefault(rule: HostnameRule): Promise<void> {
+    await this.transact(async () => {
+      await this._exec("LOCK TABLE hostname_overrides IN SHARE ROW EXCLUSIVE MODE");
+      const defaults = (await this.listHostnameDefaults()).filter(row => row.hostname !== rule.hostname);
+      if (defaults.length >= MAX_HOSTNAME_RULES) throw new Error("Too many hostname overrides");
+      defaults.push(rule);
+      resolveHostnamePolicy(defaults, []);
+
+      const rows = await this._all<HostnameRule & { kiosk_id: string }>(
+        "SELECT kiosk_id, hostname, kind, value FROM kiosk_hostname_overrides");
+      const kiosks = new Map<string, HostnameRule[]>();
+      for (const row of rows) {
+        const overrides = kiosks.get(row.kiosk_id) ?? [];
+        overrides.push(row);
+        kiosks.set(row.kiosk_id, overrides);
+      }
+      for (const overrides of kiosks.values()) resolveHostnamePolicy(defaults, overrides);
+
+      await this._run(`INSERT INTO hostname_overrides(hostname, kind, value) VALUES (?, ?, ?)
+        ON CONFLICT (hostname) DO UPDATE SET kind = EXCLUDED.kind, value = EXCLUDED.value`,
+      [rule.hostname, rule.kind, rule.value]);
+    });
+  }
+
+  async deleteHostnameDefault(hostname: string): Promise<void> {
+    await this.transact(async () => {
+      await this._exec("LOCK TABLE hostname_overrides IN SHARE ROW EXCLUSIVE MODE");
+      await this._run("DELETE FROM hostname_overrides WHERE hostname = ?", [hostname]);
+    });
+  }
+
+  async setKioskHostnameOverride(kioskId: string, hostname: string, target: HostnameTarget | null): Promise<void> {
+    await this.transact(async () => {
+      await this._exec("LOCK TABLE hostname_overrides IN SHARE ROW EXCLUSIVE MODE");
+      if (!await this._get("SELECT id FROM kiosks WHERE id = ? FOR KEY SHARE", [kioskId])) {
+        throw new Error("Kiosk not found");
+      }
+      const defaults = await this.listHostnameDefaults();
+      if (!defaults.some(rule => rule.hostname === hostname)) throw new Error("Hostname not found");
+      const overrides = (await this.listKioskHostnameOverrides(kioskId)).filter(rule => rule.hostname !== hostname);
+      if (target) overrides.push({ hostname, ...target });
+      resolveHostnamePolicy(defaults, overrides);
+      if (target) {
+        await this._run(`INSERT INTO kiosk_hostname_overrides(kiosk_id, hostname, kind, value) VALUES (?, ?, ?, ?)
+          ON CONFLICT (kiosk_id, hostname) DO UPDATE SET kind = EXCLUDED.kind, value = EXCLUDED.value`,
+        [kioskId, hostname, target.kind, target.value]);
+      } else {
+        await this._run("DELETE FROM kiosk_hostname_overrides WHERE kiosk_id = ? AND hostname = ?", [kioskId, hostname]);
+      }
+    });
+  }
+
+  async reportHostnamePolicy(kioskId: string, report: HostnamePolicyReport, authenticatedKeyHash: string): Promise<void> {
+    if (!authenticatedKeyHash) return;
+    await this.transact(async () => {
+      const kiosk = await this._get<{ key_hash: string }>("SELECT key_hash FROM kiosks WHERE id = ? FOR UPDATE", [kioskId]);
+      if (kiosk?.key_hash !== authenticatedKeyHash) return;
+      await this._run(`INSERT INTO kiosk_hostname_status(kiosk_id, key_hash, revision, state, message) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (kiosk_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, revision = EXCLUDED.revision,
+        state = EXCLUDED.state, message = EXCLUDED.message, reported_at = now()`,
+      [kioskId, authenticatedKeyHash, report.revision, report.state, report.message]);
+    });
+  }
+
+  async kioskHostnameReport(kioskId: string): Promise<HostnamePolicyReport | null> {
+    return await this._get<HostnamePolicyReport>(`SELECT s.revision, s.state, s.message
+      FROM kiosk_hostname_status s JOIN kiosks k ON k.id = s.kiosk_id AND k.key_hash = s.key_hash
+      WHERE s.kiosk_id = ?`, [kioskId]) ?? null;
   }
 
   async listTrustedCas(): Promise<TrustedCa[]> {

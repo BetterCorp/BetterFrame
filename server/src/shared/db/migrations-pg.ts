@@ -1150,4 +1150,27 @@ export const TENANT_MIGRATIONS: readonly string[] = [
   `ALTER TABLE displays ADD COLUMN IF NOT EXISTS native_name TEXT`,
   `ALTER TABLE displays ADD COLUMN IF NOT EXISTS is_available BOOLEAN`,
 
+  `CREATE TABLE hostname_overrides (
+    hostname TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('default', 'ip', 'alias')),
+    value TEXT,
+    CHECK ((kind = 'default') = (value IS NULL))
+  )`,
+  `CREATE TABLE kiosk_hostname_overrides (
+    kiosk_id TEXT NOT NULL REFERENCES kiosks(id) ON DELETE CASCADE,
+    hostname TEXT NOT NULL REFERENCES hostname_overrides(hostname) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('default', 'ip', 'alias')),
+    value TEXT,
+    CHECK ((kind = 'default') = (value IS NULL)),
+    PRIMARY KEY (kiosk_id, hostname)
+  )`,
+  `CREATE TABLE kiosk_hostname_status (
+    kiosk_id TEXT PRIMARY KEY REFERENCES kiosks(id) ON DELETE CASCADE,
+    key_hash TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'applied', 'error')),
+    message TEXT NOT NULL,
+    reported_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+
 ];

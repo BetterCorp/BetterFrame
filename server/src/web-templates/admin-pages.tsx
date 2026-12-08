@@ -2580,6 +2580,9 @@ export function KioskEditPage(props: KioskEditProps) {
             <button type="submit" class="btn btn-primary">Save</button>
             <a href="/admin/kiosks" class="btn btn-ghost" style="margin-left:0.5rem">Back</a>
           </form>
+          <div style="margin-top:1rem">
+            <a class="btn btn-ghost" href={'/admin/hostname-overrides/kiosks/' + encodeURIComponent(k.id)}>Network settings</a>
+          </div>
           {displayIdentification && (
             <div style="margin-top:1rem">{displayIdentification}</div>
           )}

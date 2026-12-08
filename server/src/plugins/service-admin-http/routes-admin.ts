@@ -5,6 +5,7 @@ import { registerSimpleVmsAdminRoutes, simpleVmsManagedPage } from "./routes-sim
 import { listSimpleVmsSources } from "../../shared/simple-vms.js";
 import { simpleVmsLayoutAllowed } from "../../shared/simple-vms-access.js";
 import { registerTrustedCaRoutes } from "./routes-trusted-cas.js";
+import { registerHostnameOverrideRoutes } from "./routes-hostname-overrides.js";
 import { registerOverlayRoutes } from "./routes-overlays.js";
 import { parseSmartUrlForm } from "../../shared/smart-url.js";
 import { visibleTenants } from "../../shared/demo.js";
@@ -743,6 +744,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
   registerOverlayRoutes(app, deps);
   registerSimpleVmsAdminRoutes(app, deps);
   registerTrustedCaRoutes(app, deps);
+  registerHostnameOverrideRoutes(app, deps);
   // ---- Overview -------------------------------------------------------------
 
   app.get("/admin/", async (event) => {

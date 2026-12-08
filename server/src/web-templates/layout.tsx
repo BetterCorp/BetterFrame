@@ -166,6 +166,7 @@ function Sidebar(props: { activeNav?: string }) {
         </NavGroup>
         <NavItem href="/admin/simplevms" label="SimpleVMS" icon="&#9635;" active={a === "simplevms"} />
         <NavItem href="/admin/trusted-cas" label="Trusted CAs" icon="&#9879;" active={a === "trusted-cas"} />
+        <NavItem href="/admin/hostname-overrides" label="Hostname Overrides" icon="&#8644;" active={a === "hostname-overrides"} />
         <NavItem href="/admin/overlays" label="Overlay templates" icon="&#9633;" active={a === "overlays"} />
         <NavItem href="/admin/labels" label="Labels" icon="&#9670;" active={a === "labels"} />
         <NavItem href="/admin/logs" label="Logs" icon="&#9776;" active={a === "logs"} />

@@ -59,6 +59,11 @@ export const HeartbeatBody = av.object(
       state: av.enum_(["applied", "pending", "manual_action", "error"] as const),
       message: av.string().maxLength(1024),
     }, { unknownKeys: "strip" }))),
+    hostname_policy_status: av.optional(av.object({
+      revision: av.string().minLength(64).maxLength(64),
+      state: av.enum_(["pending", "applied", "error"] as const),
+      message: av.string().maxLength(256),
+    }, { unknownKeys: "strip" })),
     bundle_version: av.optional(av.nullable(av.string().maxLength(128))),
     kiosk_app_version: av.string().maxLength(64).default(""),
     firmware_target: av.string().maxLength(128).default(""),

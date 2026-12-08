@@ -316,6 +316,7 @@ class WebTileRecoveryTest {
     }
 
     private fun launchTile(): WebView {
+        org.junit.Assume.assumeTrue(BrowserProfiles.supported())
         activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val browser = AtomicReference<WebView>()

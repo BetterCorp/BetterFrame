@@ -242,6 +242,7 @@ dependencies = [
  "url",
  "urlencoding",
  "webkit6",
+ "webview2-com",
  "windows",
  "windows-sys 0.52.0",
  "winresource",
@@ -258,6 +259,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "url",
 ]

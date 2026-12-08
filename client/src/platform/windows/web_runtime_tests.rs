@@ -579,3 +579,64 @@ fn windows_hostname_routing_regression() {
         unsafe { DestroyWindow(hwnd); }
     }
 }
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and WebView2"]
+fn windows_entity_storage_and_layout_reset_regression() {
+    gstreamer::init().unwrap();
+    let fixture = crate::web_profile_fixture::Fixture::new();
+    let directory = std::env::temp_dir().join(format!("bf-profile-regression-{}", std::process::id()));
+    unsafe {
+        std::env::set_var("PROGRAMDATA", &directory);
+        std::env::set_var("LOCALAPPDATA", &directory);
+    }
+    fs::create_dir_all(webview_data_dir()).unwrap();
+    ensure_secure_state_dir().unwrap();
+    let mut state = ClientState::unpaired(&fixture.origin);
+    state.kiosk_key = Some("fixture-key".into());
+    state.active_layouts.insert("display".into(), "layout-1".into());
+    update_state(|s| { *s = state; Ok(()) }).unwrap();
+    let report = query_native_displays().remove(0).report;
+    unsafe {
+        let name = wide("BetterFrameWindowsKiosk");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(renderer::window_proc),
+            hInstance: GetModuleHandleW(null()),
+            lpszClassName: name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        assert_ne!(RegisterClassW(&class), 0);
+    }
+    let bundle: KioskBundle = serde_json::from_value(fixture.bundle(&report.name, report.index as u32)).unwrap();
+    save_bundle(&bundle).unwrap();
+    renderer::reconcile_windows().unwrap();
+    wait(|| fixture.received("ready", 4..5, 1));
+    let hwnd = *WINDOWS.get().unwrap().lock().unwrap().keys().next().unwrap();
+    let select = |name: &str| {
+        update_state(|s| { s.active_layouts.insert("display".into(), name.into()); Ok(()) }).unwrap();
+        renderer::reconcile_windows().unwrap();
+    };
+    select("layout-0");
+    wait(|| fixture.received("ready", 0..4, 1));
+    WEBVIEWS.with(|views| {
+        for entry in views.borrow().values().filter(|entry| entry.layout == "layout-0") {
+            entry.evaluate_script("window.report('verified')").unwrap();
+        }
+    });
+    wait(|| fixture.received("verified", 0..4, 1));
+    fixture.assert_samples("verified", 0..4, 0, false);
+    unsafe {
+        renderer::window_proc(hwnd, renderer::RESET_WEB_LAYOUT, 0, 0);
+    }
+    wait(|| fixture.received("ready", 0..4, 2));
+    fixture.assert_samples("before", 0..4, 1, true);
+    select("layout-1");
+    WEBVIEWS.with(|views| {
+        let views = views.borrow();
+        views.values().find(|entry| entry.layout == "layout-1").unwrap()
+            .evaluate_script("window.report('other-layout')").unwrap();
+    });
+    wait(|| fixture.received("other-layout", 4..5, 1));
+    fixture.assert_samples("other-layout", 4..5, 0, false);
+    unsafe { DestroyWindow(hwnd); }
+}

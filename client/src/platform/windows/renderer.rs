@@ -6,6 +6,24 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_NOPREFIX, DT_WORDBREAK};
 
 use super::*;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    ICoreWebView2Profile, ICoreWebView2Profile2, ICoreWebView2_13,
+};
+use windows::core::Interface;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F5};
+use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+pub(super) const RESET_WEB_LAYOUT: u32 = WM_APP + 73;
+const RETRY_RESET_TIMER: usize = 2;
+
+thread_local! {
+    static WEB_LAYOUT_RESETS: RefCell<HashMap<(HWND, String), bool>> = RefCell::new(HashMap::new());
+}
+
+fn is_refresh_key(key: u32) -> bool {
+    key == u32::from(VK_F5) || (key == 0x52 && unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0)
+}
 
 pub(super) fn run_app() -> Result<(), String> {
     // The agent owns cleanup; do not reopen the browser profile during recovery.
@@ -115,6 +133,11 @@ pub(super) unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_TIMER if wparam == RETRY_RESET_TIMER => {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, RETRY_RESET_TIMER); }
+            reset_layout_browser_data(hwnd);
+            0
+        }
         WM_TIMER => {
             thread_local! { static TICKS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
             TICKS.with(|ticks| {
@@ -148,6 +171,16 @@ pub(super) unsafe extern "system" fn window_proc(
                         }
                     });
                 });
+            }
+            0
+        }
+        RESET_WEB_LAYOUT => {
+            reset_layout_browser_data(hwnd);
+            0
+        }
+        WM_KEYDOWN if is_refresh_key(wparam as u32) => {
+            if lparam & (1 << 30) == 0 {
+                unsafe { PostMessageW(hwnd, RESET_WEB_LAYOUT, 0, 0); }
             }
             0
         }
@@ -198,6 +231,7 @@ pub(super) unsafe extern "system" fn window_proc(
             0
         }
         WM_DESTROY => {
+            WEB_LAYOUT_RESETS.with(|resets| resets.borrow_mut().retain(|(owner, _), _| *owner != hwnd));
             remove_camera_pipelines(hwnd);
             remove_webviews(hwnd);
             if let Some(windows) = WINDOWS.get() { windows.lock().unwrap().remove(&hwnd); }
@@ -311,7 +345,7 @@ pub(super) fn paint_layout(hwnd: HWND, hdc: HDC, rect: RECT, display_id: &str) {
         hwnd,
         rect,
         layout,
-        &bundle.as_ref().unwrap().version,
+        bundle.as_ref().unwrap(),
         &state,
     );
 }
@@ -328,6 +362,7 @@ impl HasWindowHandle for NativeWindowHandle {
 
 struct WebCellSpec {
     overlay: bool,
+    profile: String,
     key: String,
     bounds: WebRect,
     url: Option<String>,
@@ -336,6 +371,22 @@ struct WebCellSpec {
     cell: Option<BundleCell>,
     layout: String,
     display: String,
+}
+
+fn layout_browser_profile(
+    bundle: &KioskBundle,
+    server: &str,
+    display: &str,
+    layout: &str,
+    view: &str,
+    cell: Option<&BundleCell>,
+) -> String {
+    let kind = if cell.is_some() { "page" } else { "overlay" };
+    crate::core::smart_url::browser_profile(
+        &[server, &bundle.tenant_slug, &bundle.kiosk_id, display, layout],
+        &[kind, view],
+        cell,
+    )
 }
 
 fn web_cell_key(hwnd: HWND, layout: &str, bundle: &str, view: &str, content: &str, server: &str) -> String {
@@ -351,9 +402,13 @@ pub(super) fn sync_webviews(
     hwnd: HWND,
     canvas: RECT,
     layout: &BundleLayout,
-    _bundle_version: &str,
+    bundle: &KioskBundle,
     state: &ClientState,
 ) {
+    let display = resolved_display_id(hwnd).unwrap_or_default();
+    if WEB_LAYOUT_RESETS.with(|resets| resets.borrow().contains_key(&(hwnd, layout.id.clone()))) {
+        return;
+    }
     let cols = layout.grid_cols.max(1) as i32;
     let rows = layout.grid_rows.max(1) as i32;
     let mut specs: Vec<WebCellSpec> = Vec::new();
@@ -364,16 +419,17 @@ pub(super) fn sync_webviews(
             // Overlay/bundle changes must not reload an unrelated web page.
             let mut resolved = cell.clone();
             resolve_web_secrets(&mut resolved, state.encrypt_key.as_deref());
-            let display = resolved_display_id(hwnd).unwrap_or_default();
+            let profile = layout_browser_profile(bundle, &state.server_url, &display, &layout.id, &view_id, Some(cell));
             let content = crate::core::smart_url::web_cell_key(&display, &layout.id, &resolved);
             specs.push(WebCellSpec {
                 overlay: false,
-                key: web_cell_key(hwnd, &layout.id, &content, &view_id, &cell.content_type, &state.server_url),
+                key: web_cell_key(hwnd, &layout.id, &content, &view_id, &cell.content_type, &profile),
+                profile,
                 bounds: web_rect(target),
                 url: cell.web_url.as_deref().and_then(|url| resolve_web_url(url, &state.server_url)),
                 html: cell.html_content.clone(),
                 local_storage: cell.local_storage.clone(),
-                cell: Some(resolved), layout: layout.id.clone(), display,
+                cell: Some(resolved), layout: layout.id.clone(), display: display.clone(),
             });
         }
     }
@@ -381,12 +437,14 @@ pub(super) fn sync_webviews(
     for (index, cell) in layout.cells.iter().enumerate() {
         if let Some(html) = &cell.overlay_html {
             let view_id = cell.view_id.clone().unwrap_or_else(|| index.to_string());
+            let profile = layout_browser_profile(bundle, &state.server_url, &display, &layout.id, &view_id, None);
             specs.push(WebCellSpec {
                 overlay: true,
-                key: web_cell_key(hwnd, &layout.id, html, &view_id, "overlay", &state.server_url),
+                key: web_cell_key(hwnd, &layout.id, html, &view_id, "overlay", &profile),
+                profile,
                 bounds: web_rect(cell_rect(canvas, cols, rows, cell)),
                 url: None, html: Some(html.clone()), local_storage: None,
-                cell: None, layout: layout.id.clone(), display: resolved_display_id(hwnd).unwrap_or_default(),
+                cell: None, layout: layout.id.clone(), display: display.clone(),
             });
         }
     }
@@ -439,8 +497,7 @@ pub(super) fn sync_webviews(
 
     let prefix = format!("{hwnd}:");
     let mut valid = HashSet::new();
-    if let Some(bundle) = load_bundle() {
-        let display = resolved_display_id(hwnd).unwrap_or_default();
+    {
         if let Some(assigned) = bundle.displays.iter().find(|d| d.id == display) {
             for cached_layout in &assigned.layouts {
                 for (index, cell) in cached_layout.cells.iter().enumerate() {
@@ -449,10 +506,12 @@ pub(super) fn sync_webviews(
                         let mut resolved = cell.clone();
                         resolve_web_secrets(&mut resolved, state.encrypt_key.as_deref());
                         let content = crate::core::smart_url::web_cell_key(&display, &cached_layout.id, &resolved);
-                        valid.insert(web_cell_key(hwnd, &cached_layout.id, &content, &view_id, &cell.content_type, &state.server_url));
+                        let profile = layout_browser_profile(bundle, &state.server_url, &display, &cached_layout.id, &view_id, Some(cell));
+                        valid.insert(web_cell_key(hwnd, &cached_layout.id, &content, &view_id, &cell.content_type, &profile));
                     }
                     if let Some(html) = &cell.overlay_html {
-                        valid.insert(web_cell_key(hwnd, &cached_layout.id, html, &view_id, "overlay", &state.server_url));
+                        let profile = layout_browser_profile(bundle, &state.server_url, &display, &cached_layout.id, &view_id, None);
+                        valid.insert(web_cell_key(hwnd, &cached_layout.id, html, &view_id, "overlay", &profile));
                     }
                 }
             }
@@ -512,43 +571,44 @@ fn create_webview(hwnd: HWND, spec: &WebCellSpec, state: &ClientState) -> Result
             .with_transparent(spec.overlay)
             .with_initialization_script(script)
             .with_devtools(false);
-        let mut authenticated_load = None;
-        let profile = ablesign_profile_name(spec.url.as_deref(), spec.local_storage.as_ref());
-        let routing = hostname_overrides::profile(profile.as_deref())?;
-        if let Some(profile) = profile { builder = builder.with_profile_name(profile); }
+        let routing = hostname_overrides::profile(&spec.profile)?;
+        builder = builder.with_profile_name(spec.profile.clone());
         if let Some(routing) = routing.as_ref() {
             builder = builder.with_browser_extensions_enabled(true).with_extensions_path(routing.path.clone());
         }
-        if let Some(url) = &spec.url {
+        let headers = if let (Some(url), Some(key)) = (&spec.url, &state.kiosk_key) {
             if same_origin(url, &state.server_url) {
-                if let Some(key) = &state.kiosk_key {
-                    let mut headers = wry::http::HeaderMap::new();
-                    headers.insert(
-                        wry::http::header::AUTHORIZATION,
-                        wry::http::HeaderValue::from_str(&format!("Bearer {key}"))
-                            .map_err(|error| error.to_string())?,
-                    );
-                    authenticated_load = Some((url, headers));
-                } else if routing.is_none() {
-                    builder = builder.with_url(url);
-                }
-            } else if routing.is_none() {
-                builder = builder.with_url(url);
+                let mut headers = wry::http::HeaderMap::new();
+                headers.insert(
+                    wry::http::header::AUTHORIZATION,
+                    wry::http::HeaderValue::from_str(&format!("Bearer {key}")).map_err(|error| error.to_string())?,
+                );
+                Some(headers)
+            } else {
+                None
             }
-        } else if let Some(html) = &spec.html {
-            if routing.is_none() { builder = builder.with_html(html); }
         } else {
-            return Err("web cell has no URL or HTML".to_string());
-        }
+            None
+        };
         let view = builder
             .build_as_child(&NativeWindowHandle(hwnd))
             .map_err(|error| error.to_string())?;
+        // Wry can use the default profile if the controller does not support
+        // named profiles. Check before sending credentials or loading content.
+        verify_browser_profile(&view, &spec.profile)?;
+        watch_browser_refresh_key(hwnd, &view)?;
         if spec.overlay { raise_overlay(&view); }
         let mut entry = super::web_runtime::Entry::new(view, events, spec.cell.as_ref(), &spec.layout, &spec.display, state, spec.bounds);
         if let Some(routing) = routing {
-            entry.defer_hostname_load(routing, spec.url.clone(), spec.html.clone(), authenticated_load.map(|(_, headers)| headers));
-        } else if let Some((url, headers)) = authenticated_load {
-            entry.load_url_with_headers(url, headers).map_err(|error| error.to_string())?;
+            entry.defer_hostname_load(routing, spec.url.clone(), spec.html.clone(), headers);
+        } else {
+            let navigation = match (&spec.url, headers, &spec.html) {
+                (Some(url), Some(headers), _) => entry.load_url_with_headers(url, headers),
+                (Some(url), None, _) => entry.load_url(url),
+                (None, _, Some(html)) => entry.load_html(html),
+                _ => return Err("web cell has no URL or HTML".into()),
+            };
+            navigation.map_err(|error| error.to_string())?;
         }
         Ok(entry)
     })
@@ -579,21 +639,137 @@ pub(super) fn initialization_script(local_storage: Option<&HashMap<String, Strin
     script
 }
 
-pub(super) fn ablesign_profile_name(
-    url: Option<&str>,
-    local_storage: Option<&HashMap<String, String>>,
-) -> Option<String> {
-    let url = reqwest::Url::parse(url?).ok()?;
-    if url.host_str() != Some("player.ablesign.tv") {
-        return None;
+fn browser_profile(view: &WebView) -> Result<ICoreWebView2Profile, String> {
+    unsafe { view.webview().cast::<ICoreWebView2_13>().and_then(|view| view.Profile()) }
+        .map_err(|error| error.to_string())
+}
+
+fn browser_profile_name(profile: &ICoreWebView2Profile) -> Result<String, String> {
+    let mut name = windows::core::PWSTR::null();
+    unsafe { profile.ProfileName(&mut name) }.map_err(|error| error.to_string())?;
+    Ok(webview2_com::take_pwstr(name))
+}
+
+fn verify_browser_profile(view: &WebView, expected: &str) -> Result<(), String> {
+    match browser_profile(view).and_then(|profile| browser_profile_name(&profile)) {
+        Ok(actual) if actual == expected => Ok(()),
+        _ => Err("WebView2 could not select an isolated browser profile; update WebView2".into()),
     }
-    let screen_id = local_storage?.get("screenId")?;
-    let safe_id: String = screen_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .take(48)
-        .collect();
-    (!safe_id.is_empty()).then(|| format!("ablesign-{safe_id}"))
+}
+
+fn watch_browser_refresh_key(hwnd: HWND, view: &WebView) -> Result<(), String> {
+    let handler = webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut key = 0;
+        let mut kind = Default::default();
+        let mut state = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        unsafe {
+            args.VirtualKey(&mut key)?;
+            if is_refresh_key(key) {
+                args.SetHandled(true)?;
+                args.KeyEventKind(&mut kind)?;
+                args.PhysicalKeyStatus(&mut state)?;
+                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !state.WasKeyDown.as_bool() {
+                    PostMessageW(hwnd, RESET_WEB_LAYOUT, 0, 0);
+                }
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { view.controller().add_AcceleratorKeyPressed(&handler, &mut token) }
+        .map_err(|error| error.to_string())
+}
+
+fn dormant_browser_profile(hwnd: HWND, name: &str) -> Result<ICoreWebView2Profile, String> {
+    WEB_CONTEXT.with(|context| {
+        let mut context = context.try_borrow_mut().map_err(|_| "WebView2 is busy starting".to_string())?;
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_profile_name(name)
+            .with_browser_extensions_enabled(crate::desktop_hostnames::proxy_address().is_some())
+            .with_visible(false)
+            .build_as_child(&NativeWindowHandle(hwnd))
+            .map_err(|error| error.to_string())?;
+        verify_browser_profile(&view, name)?;
+        browser_profile(&view)
+    })
+}
+
+fn reset_layout_browser_data(hwnd: HWND) {
+    if WEB_CONTEXT.with(|context| context.try_borrow().is_err()) {
+        unsafe { SetTimer(hwnd, RETRY_RESET_TIMER, 100, None); }
+        return;
+    }
+    let Some(display) = resolved_display_id(hwnd) else { return };
+    let Some(bundle) = load_bundle() else { return };
+    let state = load_state();
+    let Some((_, layout)) = active_layout_for_display(Some(&bundle), &state, &display) else { return };
+    let profile_names: HashSet<_> = layout.cells.iter().enumerate().flat_map(|(index, cell)| {
+        let view = cell.view_id.clone().unwrap_or_else(|| index.to_string());
+        let profile = |cell| layout_browser_profile(&bundle, &state.server_url, &display, &layout.id, &view, cell);
+        let page = matches!(cell.content_type.as_str(), "web" | "html").then(|| profile(Some(cell)));
+        let overlay = cell.overlay_html.as_ref().map(|_| profile(None));
+        page.into_iter().chain(overlay)
+    }).collect();
+    if profile_names.is_empty() { return; }
+    let scope = (hwnd, layout.id.clone());
+    if WEB_LAYOUT_RESETS.with(|resets| resets.borrow_mut().insert(scope.clone(), false)) == Some(false) {
+        return;
+    }
+    let mut profiles = WEBVIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        let prefix = format!("{hwnd}:");
+        let mut profiles = HashMap::new();
+        views.retain(|key, entry| {
+            if !key.starts_with(&prefix) || entry.layout != layout.id { return true; }
+            if let Ok(profile) = browser_profile(entry) {
+                if let Ok(name) = browser_profile_name(&profile) {
+                    profiles.insert(name, profile);
+                }
+            }
+            false
+        });
+        profiles
+    });
+    unsafe { InvalidateRect(hwnd, null(), 1); }
+    let remaining = std::rc::Rc::new(std::cell::Cell::new(profile_names.len()));
+    let failure = std::rc::Rc::new(std::cell::Cell::new(false));
+    for name in profile_names {
+        let result = profiles.remove(&name).map_or_else(|| dormant_browser_profile(hwnd, &name), Ok);
+        let scope = scope.clone();
+        let remaining = remaining.clone();
+        let failure = failure.clone();
+        let complete = move |success: bool| {
+            if !success { failure.set(true); }
+            remaining.set(remaining.get() - 1);
+            if remaining.get() == 0 {
+                WEB_LAYOUT_RESETS.with(|resets| {
+                    let mut resets = resets.borrow_mut();
+                    if !resets.contains_key(&scope) { return; }
+                    if failure.get() {
+                        resets.insert(scope.clone(), true);
+                        warn!("Windows browser data clear failed; press F5 to retry");
+                    } else {
+                        resets.remove(&scope);
+                    }
+                    unsafe { InvalidateRect(hwnd, null(), 1); }
+                });
+            }
+        };
+        let completion = complete.clone();
+        let started = result.and_then(|profile| {
+            let profile = profile.cast::<ICoreWebView2Profile2>().map_err(|error| error.to_string())?;
+            let handler = webview2_com::ClearBrowsingDataCompletedHandler::create(Box::new(move |error| {
+                completion(error.is_ok());
+                Ok(())
+            }));
+            unsafe { profile.ClearBrowsingDataAll(&handler) }.map_err(|error| error.to_string())
+        });
+        if let Err(error) = started {
+            warn!("Windows browser data clear could not start: {error}");
+            complete(false);
+        }
+    }
 }
 
 pub(super) fn web_rect(rect: RECT) -> WebRect {

@@ -31,6 +31,7 @@ pub struct RenderPlan {
     pub max_camera_streams: usize,
     /// Android applies this allocation limit after URL resolution/session filtering.
     pub max_web_views: usize,
+    pub browser_profiles: Vec<String>,
     pub cells: Vec<RenderCell>,
 }
 #[derive(Serialize)]
@@ -67,6 +68,7 @@ pub struct CameraSource {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebSource {
+    pub profile_name: String,
     pub url: Option<String>,
     pub html: Option<String>,
     pub base_url: Option<String>,
@@ -138,6 +140,17 @@ pub fn render_plan(
             })
             .map(|(i, c)| cell_id(c, i))
     });
+    let profile = |cell: &BundleCell, id: &str| {
+        crate::smart_url::browser_profile(
+            &[&bundle.tenant_slug, &bundle.kiosk_id, &display.id, &selected_layout.id],
+            &[id],
+            Some(cell),
+        )
+    };
+    let browser_profiles = selected_layout.cells.iter().enumerate()
+        .filter(|(_, cell)| matches!(cell.content_type.as_str(), "web" | "html"))
+        .map(|(index, cell)| profile(cell, &cell_id(cell, index)))
+        .collect();
     let visible: Vec<_> = selected_layout
         .cells
         .iter()
@@ -231,6 +244,7 @@ pub fn render_plan(
                     );
                     output.kind = "web";
                     output.web = Some(WebSource {
+                        profile_name: profile(cell, &output.id),
                         url,
                         html: if cell.content_type == "html" {
                             cell.html_content.clone()
@@ -290,6 +304,7 @@ pub fn render_plan(
         gap: 4,
         max_camera_streams: camera_budget,
         max_web_views: MAX_WEB_VIEWS,
+        browser_profiles,
         cells,
     })
 }

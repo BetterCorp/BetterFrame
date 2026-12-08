@@ -27,10 +27,17 @@ import org.json.JSONObject
 import kotlin.math.min
 
 /** Assigned browser content never receives a native bridge or the device API key. */
-class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> Unit = {},
-              private val onActivate: () -> Unit) : ViewerTile(context) {
+internal class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> Unit = {},
+                      private val displaySession: DisplayBrowserSession? = null,
+                      private val onActivate: () -> Unit) : ViewerTile(context) {
     private val handler = Handler(Looper.getMainLooper())
     private val content = cell.getJSONObject("web")
+    private val profileName = BrowserProfiles.name(
+        context, content.optString("browserScope"),
+        content.optString("profileName").ifBlank { java.util.UUID.randomUUID().toString() }
+    )
+    private val requiresDisplaySession = content.optBoolean("requiresDisplaySession")
+    private var navigationRevision = 0
     private val html = content.optString("html").takeUnless { it.isBlank() || it == "null" }
     private val url = content.optString("url")
     private val htmlBase = content.optString("baseUrl").takeIf {
@@ -161,6 +168,11 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
             status.text = "Web content needs an HTTP or HTTPS URL"
             return
         }
+        if (!BrowserProfiles.supported()) {
+            stopLoadingFeedback()
+            status.text = "Update Android System WebView for isolated web sessions"
+            return
+        }
         try {
             val web = object : WebView(context) {
                 override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
@@ -171,6 +183,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                     }
             }
             browser = web
+            val profile = BrowserProfiles.bind(web, profileName)
             web.setBackgroundColor(Color.BLACK)
             web.settings.apply {
                 javaScriptEnabled = true
@@ -190,7 +203,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                 // Keep default offscreen preraster disabled: extra raster tiles consume
                 // memory without helping this grid of already visible WebViews.
             }
-            CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+            profile.cookieManager.setAcceptThirdPartyCookies(web, false)
             web.isFocusable = interactive
             web.isFocusableInTouchMode = interactive
             if (!interactive) web.setOnTouchListener { _, _ -> true }
@@ -307,15 +320,28 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
         failedNavigation = null
         pruneHistoryOnSuccess = true
         beginLoadingFeedback(web)
-        try {
-            web.stopLoading()
-            // Retry the assigned document, never a redirect target or a page in browser history.
-            if (html != null) web.loadDataWithBaseURL(htmlBase, html, "text/html", "UTF-8", null)
-            else web.loadUrl(url)
-        } catch (_: Exception) {
-            destroyBrowser()
-            status.text = "WebView unavailable · install or update Android System WebView"
+        val revision = ++navigationRevision
+        fun navigate(ready: Boolean) {
+            if (released || browser !== web || revision != navigationRevision) return
+            if (!ready) {
+                stopLoadingFeedback()
+                status.text = "Waiting for an authenticated display session"
+                return
+            }
+            try {
+                web.stopLoading()
+                // Recovering always reopens the assigned document.
+                if (html != null) web.loadDataWithBaseURL(htmlBase, html, "text/html", "UTF-8", null)
+                else web.loadUrl(url)
+            } catch (_: Exception) {
+                destroyBrowser()
+                status.text = "WebView unavailable · install or update Android System WebView"
+            }
         }
+        if (requiresDisplaySession && initialOrigin != null) {
+            try { displaySession?.prepare(web, initialOrigin, ::navigate) ?: navigate(false) }
+            catch (_: Exception) { navigate(false) }
+        } else navigate(true)
     }
 
     private fun cancelNetworkRetry() {
@@ -351,6 +377,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
         stopLoadingFeedback()
         val previous = browser ?: return
         browser = null
+        displaySession?.detach(previous)
         body.removeView(previous)
         previous.stopLoading()
         previous.removeAllViews()
@@ -380,6 +407,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
             // Call on the UI thread after disposing live WebViews. Wait for cookie removal
             // before allowing enrollment again, so it cannot erase a new display session.
             try {
+                BrowserProfiles.resetEnrollment(context)
                 WebStorage.getInstance().deleteAllData()
                 WebView(context).apply { clearCache(true); clearHistory(); destroy() }
                 CookieManager.getInstance().removeAllCookies {

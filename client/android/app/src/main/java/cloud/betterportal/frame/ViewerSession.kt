@@ -5,7 +5,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.webkit.CookieManager
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -151,6 +150,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
         fun onStandbyChanged(standby: Boolean) {}
     }
     private val app = context.applicationContext
+    internal val displayBrowserSession = DisplayBrowserSession()
     private val store = ProtectedStore(app)
     private val trustedCas = TrustedCas(app)
     private var trustReport = JSONObject()
@@ -537,6 +537,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
     }
 
     private fun continueEnrollmentCleanup(token: String) {
+        displayBrowserSession.clear()
         EnrollmentCleanup.request(app, token, clearBrowserSessions) { success ->
             clearingEnrollment = false
             val restart = pendingStart
@@ -743,6 +744,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
         expandedId = null; renderSnapshot = null; updatePowerAssignment(null); dashboardSessionReady = false; nextCookie = 0L
         ui(activeEpoch) {
             listener.onPlan(JSONObject().put("error", reason))
+            displayBrowserSession.clear()
             WebTile.clearSessions(app)
             listener.onStatus(reason)
         }
@@ -866,28 +868,18 @@ class ViewerSession internal constructor(context: Context, private val listener:
             if (cookies.isEmpty()) { nextCookie = now + 60_000; return true }
             val epoch = activeEpoch
             val origin = serverUrl
-            val latch = CountDownLatch(cookies.size)
-            val accepted = java.util.concurrent.atomic.AtomicBoolean(true)
+            val latch = CountDownLatch(1)
+            val accepted = java.util.concurrent.atomic.AtomicBoolean(false)
             main.post {
-                if (!running || generation != epoch || closed) {
-                    repeat(cookies.size) { latch.countDown() }
-                    accepted.set(false)
-                    return@post
-                }
                 try {
-                    val manager = CookieManager.getInstance()
-                    cookies.forEach { cookie ->
-                        manager.setCookie(origin, cookie) { success ->
-                            if (!success) accepted.set(false)
-                            latch.countDown()
-                        }
+                    if (running && generation == epoch && !closed) {
+                        displayBrowserSession.update(origin, cookies)
+                        accepted.set(true)
                     }
                 } catch (_: Exception) {
-                    accepted.set(false)
-                    repeat(cookies.size) { latch.countDown() }
-                }
+                    displayBrowserSession.clear()
+                } finally { latch.countDown() }
             }
-            // CookieManager writes asynchronously. Never load a dashboard before its session is installed.
             val ready = latch.await(5, TimeUnit.SECONDS) && accepted.get()
             ensureActive()
             val wasReady = dashboardSessionReady
@@ -928,6 +920,8 @@ class ViewerSession internal constructor(context: Context, private val listener:
                 plan.getString("layoutId"), plan.optString("idleReturnLayoutId", plan.getString("layoutId")),
                 plan.optBoolean("resetsIdleTimer"), expandedId != null,
                 plan.optLong("sleepTimeoutSeconds").coerceIn(0, Long.MAX_VALUE / 1000) * 1000)
+            val browserScope = WebTile.origin(snapshot.server).orEmpty()
+            plan.put("browserScope", browserScope)
             fun enrich(cells: JSONArray?) {
                 if (cells == null) return
                 for (index in 0 until cells.length()) {
@@ -949,13 +943,15 @@ class ViewerSession internal constructor(context: Context, private val listener:
                         }
                     }
                     cell.optJSONObject("web")?.let { web ->
+                        web.put("browserScope", browserScope)
                         web.optString("url").takeIf { it.isNotBlank() && it != "null" }?.let { value ->
                             val resolved = NativeCore.resolveWebUrl(value, snapshot.server)
                             web.put("url", resolved ?: JSONObject.NULL)
                             if (resolved == null) {
                                 cell.put("kind", "placeholder").put("web", JSONObject.NULL).put("message", "Unsupported web address")
-                            } else if (WebTile.origin(resolved) == WebTile.origin(snapshot.server) && !snapshot.cookieReady) {
-                                cell.put("kind", "placeholder").put("web", JSONObject.NULL)
+                            } else if (WebTile.origin(resolved) == browserScope) {
+                                if (snapshot.cookieReady) web.put("requiresDisplaySession", true)
+                                else cell.put("kind", "placeholder").put("web", JSONObject.NULL)
                                     .put("message", "Waiting for an authenticated display session")
                             }
                         }

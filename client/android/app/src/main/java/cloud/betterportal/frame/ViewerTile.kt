@@ -24,11 +24,14 @@ abstract class ViewerTile(context: Context) : FrameLayout(context) {
         val web = overlay ?: object : android.webkit.WebView(context) {
             override fun onTouchEvent(event: android.view.MotionEvent?) = false
         }.apply {
+            val isolated = BrowserProfiles.supported()
+            if (isolated) BrowserProfiles.bind(this, "bf-overlays")
             setBackgroundColor(Color.TRANSPARENT)
             isFocusable = false
             isClickable = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             settings.javaScriptEnabled = false
+            if (!isolated) settings.blockNetworkLoads = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             webViewClient = object : android.webkit.WebViewClient() {

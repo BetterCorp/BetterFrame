@@ -2,13 +2,34 @@
 use crate::bundle::{BundleCell, SmartUrlStep};
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
+use sha2::{Digest, Sha256};
 use url::{Position, Url};
+
+/// Browsers for the same entity retain login state across layouts. Legacy
+/// inline cells and overlays use their own placement as the storage owner.
+pub fn browser_profile(scope: &[&str], placement: &[&str], cell: Option<&BundleCell>) -> String {
+    let owner = match cell.and_then(|cell| cell.entity_id.as_deref()) {
+        Some(id) => serde_json::json!(["entity", id]),
+        None => serde_json::json!(["placement", placement]),
+    };
+    let signage_screen = cell.and_then(|cell| {
+        let url = Url::parse(cell.web_url.as_deref()?).ok()?;
+        if url.host_str() != Some("player.ablesign.tv") {
+            return None;
+        }
+        cell.local_storage.as_ref()?.get("screenId")
+    });
+    let encoded = serde_json::json!([scope, owner, signage_screen]).to_string();
+    let digest = format!("{:x}", Sha256::digest(encoded));
+    format!("bf-{}", &digest[..48])
+}
 
 /// A browser belongs to one block on one display/layout. Its playback settings
 /// are part of the identity, so editing/removing automation replaces the page.
 /// Callers normalize encrypted values before computing this key.
 pub fn web_cell_key(display_id: &str, layout_id: &str, cell: &BundleCell) -> String {
     let settings = serde_json::json!({
+        "entity": cell.entity_id,
         "type": cell.content_type,
         "url": cell.web_url.as_deref().map(str::trim),
         "html": cell.html_content,

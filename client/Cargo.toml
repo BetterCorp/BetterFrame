@@ -72,6 +72,7 @@ windows = { version = "0.61", features = [
   "Win32_System_Variant",
 ] }
 wry = { version = "0.56", default-features = false, features = ["os-webview"] }
+webview2-com = "0.38"
 
 [build-dependencies]
 cc = "1"

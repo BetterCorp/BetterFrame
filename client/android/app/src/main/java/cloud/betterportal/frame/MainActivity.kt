@@ -54,6 +54,7 @@ class MainActivity : Activity(), ViewerSession.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DiagnosticLogs.initialize(applicationContext)
+        runCatching { BrowserProfiles.cleanupRetired(this) }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         session = ViewerSession(this, this)
         if (savedInstanceState?.getBoolean("standby") == true) session.setStandby(true)
@@ -475,7 +476,7 @@ class MainActivity : Activity(), ViewerSession.Listener {
         status.text = lastStatus
         if (cells == null) { releaseTiles(); return }
         val webLimit = value.optInt("maxWebViews", 32).coerceIn(0, 32)
-        val desired = compatibleWebSessions((0 until cells.length()).map { cells.getJSONObject(it) }, webLimit)
+        val desired = applyWebViewBudget((0 until cells.length()).map { cells.getJSONObject(it) }, webLimit)
         val contentKeys = desired.associate { it.getString("id") to tileContentKey(it) }
         val menuState = ContentMenuState(value.optString("layoutId"), value.optString("expandedCellId"),
             value.optJSONArray("layouts")?.toString().orEmpty(), desired.map { cell ->
@@ -527,7 +528,8 @@ class MainActivity : Activity(), ViewerSession.Listener {
                 PlaceholderTile(this, cell.optString("label"), getString(R.string.playback_budget))
             } else when (kind) {
                 "camera" -> CameraTile(this, cell) { activate(cell) }
-                "web" -> WebTile(this, cell, onActivity = session::recordActivity, onActivate = { activate(cell) })
+                "web" -> WebTile(this, cell, onActivity = session::recordActivity,
+                    displaySession = session.displayBrowserSession, onActivate = { activate(cell) })
                 else -> PlaceholderTile(this, cell.optString("label"), cell.optString("message", getString(R.string.no_content))) { activate(cell) }
             }
             if (existing == null) {
@@ -594,6 +596,24 @@ class MainActivity : Activity(), ViewerSession.Listener {
         return super.dispatchTouchEvent(event)
     }
 
+    private fun resetLayoutBrowserData() {
+        val current = plan ?: return
+        val names = current.optJSONArray("browserProfiles") ?: return
+        val profiles = (0 until names.length()).map(names::getString).toSet()
+        if (profiles.isEmpty() || !BrowserProfiles.supported()) return
+        runCatching {
+            for (id in tiles.keys.toList()) {
+                val tile = tiles[id]?.second as? WebTile ?: continue
+                tiles.remove(id)
+                tile.releaseOverlay()
+                tile.release()
+                grid.removeView(tile)
+            }
+            BrowserProfiles.resetLayout(this, current.optString("browserScope"), profiles)
+            render(current)
+        }.onFailure { status.text = "Unable to reset web sessions; press F5 to retry" }
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (wakeKeys.contains(event.keyCode) || standbyVisible || (::session.isInitialized && session.isStandby)) {
             if (event.action == android.view.KeyEvent.ACTION_DOWN) {
@@ -604,6 +624,12 @@ class MainActivity : Activity(), ViewerSession.Listener {
         }
         if (::session.isInitialized && event.action == android.view.KeyEvent.ACTION_DOWN) session.recordActivity()
         // Keep the kiosk menu reachable when an interactive WebView owns keyboard focus.
+        val refresh = event.keyCode == android.view.KeyEvent.KEYCODE_F5 ||
+            (event.keyCode == android.view.KeyEvent.KEYCODE_R && event.isCtrlPressed)
+        if (refresh && displayVisible && plan?.has("error") == false) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) resetLayoutBrowserData()
+            return true
+        }
         if (event.keyCode == android.view.KeyEvent.KEYCODE_MENU) {
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) showKioskMenu()
             return true
@@ -649,33 +675,19 @@ private fun tileContentKey(cell: JSONObject): String = JSONObject().apply {
 private fun hasOverlay(cell: JSONObject): Boolean = cell.optString("overlayHtml").let { it.isNotBlank() && it != "null" }
 
 /** Base pages take priority; their overlays share the same total browser budget. */
-internal fun compatibleWebSessions(cells: List<JSONObject>, maxWebViews: Int = 32): List<JSONObject> {
-    val sessions = mutableMapOf<String, Map<String, String>>()
+internal fun applyWebViewBudget(cells: List<JSONObject>, maxWebViews: Int = 32): List<JSONObject> {
     val limit = maxWebViews.coerceIn(0, 32)
     var webCount = 0
     val compatible = cells.map { cell ->
-        val web = cell.optJSONObject("web")
-        if (cell.optString("kind") != "web" || web == null) return@map cell
-        val html = web.optString("html")
-        // ViewerSession resolves URLs before this guard; HTML has a per-cell synthetic origin.
-        val origin = if (!html.isNullOrBlank() && html != "null") null else WebTile.origin(web.optString("url"))
-        val storage = web.optJSONObject("localStorage") ?: JSONObject()
-        val assigned = storage.keys().asSequence().associateWith { storage.optString(it) }
-        val message = when {
-            origin != null && sessions[origin]?.let { it != assigned } == true ->
-                "Conflicting web session configuration · use a separate display or expand this tile"
-            webCount >= limit -> "Web content limit reached; expand this tile to view"
-            else -> null
-        }
-        if (message == null) {
+        if (cell.optString("kind") != "web" || cell.optJSONObject("web") == null) return@map cell
+        if (webCount < limit) {
             webCount++
-            if (origin != null) sessions[origin] = assigned
             cell
         } else {
             // Compare before reconciliation so changing eligibility replaces the right resources.
             JSONObject(cell.toString()).put("kind", "placeholder")
                 .put("action", JSONObject().put("type", "expand"))
-                .put("message", message).apply { remove("overlayHtml") }
+                .put("message", "Web content limit reached; expand this tile to view").apply { remove("overlayHtml") }
         }
     }
     var overlaySlots = limit - webCount

@@ -1,19 +1,56 @@
 use crate::bundle::WebPermissions;
 use gtk4::{glib, prelude::*};
-use std::{cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::{Duration, Instant}};
 use webkit6::prelude::*;
 
-pub(super) fn create(config: &WebPermissions, ephemeral: bool) -> webkit6::WebView {
+thread_local! {
+    static PROFILES: RefCell<HashMap<(String, bool), glib::WeakRef<webkit6::NetworkSession>>> =
+        RefCell::new(HashMap::new());
+}
+
+pub(super) fn profile_session(profile: &str, ephemeral: bool) -> webkit6::NetworkSession {
+    let key = (profile.to_string(), ephemeral);
+    PROFILES.with(|profiles| {
+        let mut profiles = profiles.borrow_mut();
+        if let Some(session) = profiles.get(&key).and_then(glib::WeakRef::upgrade) {
+            return session;
+        }
+        profiles.retain(|_, session| session.upgrade().is_some());
+        let session = if ephemeral {
+            webkit6::NetworkSession::new_ephemeral()
+        } else {
+            let directory = super::server::web_profiles_dir().join(profile);
+            let data = directory.join("data");
+            let cache = directory.join("cache");
+            let cookies = directory.join("cookies.sqlite");
+            match std::fs::create_dir_all(&data).and_then(|_| std::fs::create_dir_all(&cache)) {
+                Ok(()) => {
+                    let session = webkit6::NetworkSession::new(
+                        Some(data.to_string_lossy().as_ref()),
+                        Some(cache.to_string_lossy().as_ref()),
+                    );
+                    if let Some(manager) = session.cookie_manager() {
+                        manager.set_persistent_storage(cookies.to_string_lossy().as_ref(), webkit6::CookiePersistentStorage::Sqlite);
+                    }
+                    session
+                }
+                Err(error) => {
+                    tracing::warn!("could not persist web profile; using isolated temporary storage: {error}");
+                    webkit6::NetworkSession::new_ephemeral()
+                }
+            }
+        };
+        profiles.insert(key, session.downgrade());
+        session
+    })
+}
+
+pub(super) fn create(config: &WebPermissions, session: &webkit6::NetworkSession) -> webkit6::WebView {
     let policy = webkit6::WebsitePolicies::builder().autoplay(if config.autoplay {
         webkit6::AutoplayPolicy::Allow
     } else { webkit6::AutoplayPolicy::Deny }).build();
-    let builder = webkit6::WebView::builder().website_policies(&policy);
-    let view = if ephemeral {
-        builder.network_session(&webkit6::NetworkSession::new_ephemeral()).build()
-    } else { builder.build() };
-    if let (Some(proxy), Some(session)) = (crate::desktop_hostnames::proxy_address(), view.network_session()) {
-        apply_hostname_proxy(&session, Some(proxy));
-    }
+    apply_hostname_proxy(session, crate::desktop_hostnames::proxy_address());
+    let view = webkit6::WebView::builder().website_policies(&policy).network_session(session).build();
     if let Some(settings) = webkit6::prelude::WebViewExt::settings(&view) {
         settings.set_enable_media(true);
         settings.set_enable_media_stream(true);
@@ -242,7 +279,7 @@ fn linux_hostname_routing_regression() {
     })).unwrap();
     crate::desktop_hostnames::apply(&policy, "https://coordinator.example", true).unwrap();
 
-    let web = create(&WebPermissions::default(), true);
+    let web = create(&WebPermissions::default(), &webkit6::NetworkSession::new_ephemeral());
     let window = gtk4::Window::builder().child(&web).build();
     window.present();
     web.load_uri(&format!("http://bf-web-fixture.invalid:{port}/mapped"));

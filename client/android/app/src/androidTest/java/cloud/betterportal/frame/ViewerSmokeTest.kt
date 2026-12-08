@@ -98,6 +98,7 @@ class ViewerSmokeTest {
     }
 
     @Test fun htmlRunsAtItsOwnOriginAndReleasesItsBrowser() {
+        org.junit.Assume.assumeTrue(BrowserProfiles.supported())
         val activity = launch()
         val tile = AtomicReference<WebTile>()
         val browser = AtomicReference<WebView>()
@@ -194,6 +195,7 @@ class ViewerSmokeTest {
     }
 
     @Test fun resizingWebContentKeepsTheBrowserButChangedContentReplacesIt() {
+        org.junit.Assume.assumeTrue(BrowserProfiles.supported())
         val activity = launch() as MainActivity
         try {
             instrumentation.runOnMainSync {
@@ -266,13 +268,13 @@ class ViewerSmokeTest {
             .put("action", JSONObject().put("type", "layout.switch").put("layoutId", "elsewhere"))
         val empty = cell("4", "https://signage.example/four", "{}")
         val independent = cell("5", "https://other.example/five", """{"screen":"two"}""")
-        val result = compatibleWebSessions(listOf(first, compatible, conflicting, empty, independent))
-        assertEquals(listOf("web", "web", "placeholder", "placeholder", "web"), result.map { it.getString("kind") })
-        assertEquals("expand", result[2].getJSONObject("action").getString("type"))
+        val result = applyWebViewBudget(listOf(first, compatible, conflicting, empty, independent))
+        assertEquals(List(5) { "web" }, result.map { it.getString("kind") })
+        assertEquals("layout.switch", result[2].getJSONObject("action").getString("type"))
         assertEquals("web", conflicting.getString("kind")) // Never mutate the saved render plan.
         assertEquals("layout.switch", conflicting.getJSONObject("action").getString("type"))
-        assertEquals("web", compatibleWebSessions(listOf(conflicting)).single().getString("kind"))
-        assertEquals("web", compatibleWebSessions(listOf(empty)).single().getString("kind"))
+        assertEquals("web", applyWebViewBudget(listOf(conflicting)).single().getString("kind"))
+        assertEquals("web", applyWebViewBudget(listOf(empty)).single().getString("kind"))
     }
 
     @Test fun webBudgetFillsFromCompatibleCandidatesAfterNativeProjection() {
@@ -290,7 +292,7 @@ class ViewerSmokeTest {
         assertFalse(plan.toString(), plan.has("error"))
         val projected = plan.getJSONArray("cells")
         val candidates = (0 until projected.length()).map { projected.getJSONObject(it) }
-        val allocated = compatibleWebSessions(candidates)
+        val allocated = applyWebViewBudget(candidates)
         assertEquals(32, allocated.count { it.getString("kind") == "web" })
         assertEquals(31, allocated.count { it.optString("message").startsWith("Conflicting web session") })
         assertEquals("web", allocated[62].getString("kind"))
@@ -302,18 +304,18 @@ class ViewerSmokeTest {
         val waiting = candidates.mapIndexed { index, cell ->
             if (index == 32) JSONObject(cell.toString()).put("kind", "placeholder").put("web", JSONObject.NULL) else cell
         }
-        val refilled = compatibleWebSessions(waiting)
+        val refilled = applyWebViewBudget(waiting)
         assertEquals(32, refilled.count { it.getString("kind") == "web" })
         assertEquals("web", refilled[63].getString("kind"))
         val expanded = JSONObject(NativeCore.renderPlan(bundle.toString(), null, "163")).getJSONArray("cells")
-        assertEquals("web", compatibleWebSessions(listOf(expanded.getJSONObject(0))).single().getString("kind"))
+        assertEquals("web", applyWebViewBudget(listOf(expanded.getJSONObject(0))).single().getString("kind"))
 
         // Isolated HTML origins still share the same resource budget.
         val html = (0 until 33).map { index ->
             JSONObject().put("id", "$index").put("kind", "web")
                 .put("web", JSONObject().put("html", "<p>$index</p>"))
         }
-        assertEquals(32, compatibleWebSessions(html).count { it.getString("kind") == "web" })
+        assertEquals(32, applyWebViewBudget(html).count { it.getString("kind") == "web" })
     }
 
     private fun launch(): Activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

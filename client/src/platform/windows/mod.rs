@@ -1177,25 +1177,6 @@ mod tests {
     }
 
     #[test]
-    fn ablesign_profiles_follow_screen_identity() {
-        let first = HashMap::from([("screenId".into(), "101".into())]);
-        let second = HashMap::from([("screenId".into(), "202".into())]);
-
-        assert_eq!(
-            ablesign_profile_name(Some("https://player.ablesign.tv"), Some(&first)).as_deref(),
-            Some("ablesign-101")
-        );
-        assert_eq!(
-            ablesign_profile_name(Some("https://player.ablesign.tv"), Some(&second)).as_deref(),
-            Some("ablesign-202")
-        );
-        assert_eq!(
-            ablesign_profile_name(Some("https://example.com"), Some(&first)),
-            None
-        );
-    }
-
-    #[test]
     fn webview_initialization_cannot_skip_local_storage_when_dom_is_empty() {
         let values = HashMap::from([
             ("screenId".into(), "101".into()),

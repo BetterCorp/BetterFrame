@@ -577,7 +577,7 @@ mod tests {
         window.set_child(Some(&row));
         window.present();
         let make = |config: &WebPermissions, ephemeral: bool| {
-            let view = web_policy::create(config, ephemeral);
+            let view = web_policy::create(config, &web_policy::profile_session("test-media-policy", ephemeral));
             webkit6::prelude::WebViewExt::settings(&view).unwrap().set_enable_mock_capture_devices(true);
             web_policy::install(&view, config.clone(), Some(&fixture.root), &fixture.root, "test-key");
             web_policy::install_recovery(&view, &fixture.root, "test-key", None);
@@ -674,7 +674,7 @@ mod tests {
         let address = reserved.local_addr().unwrap();
         let unavailable = format!("http://{address}");
         drop(reserved);
-        let failed = web_policy::create(&WebPermissions::default(), false);
+        let failed = web_policy::create(&WebPermissions::default(), &web_policy::profile_session("test-page-recovery", false));
         web_policy::install(&failed, WebPermissions::default(), Some(&unavailable), &fixture.root, "test-key");
         let auth = super::install(&failed, serde_json::from_value(serde_json::json!({
             "login_detect_url":"/auth","steps":[{"type":"click","selector":"#login"}],"session_check_interval_ms":0
@@ -703,7 +703,7 @@ mod tests {
         assert!(readiness.ready(&failed));
         drop(actions);
         row.remove(&failed);
-        let inline = web_policy::create(&WebPermissions::default(), false);
+        let inline = web_policy::create(&WebPermissions::default(), &web_policy::profile_session("test-page-recovery", false));
         let html = format!("<script>fetch('{}/html-loaded',{{mode:'no-cors'}});</script>",fixture.root);
         web_policy::install(&inline, WebPermissions::default(), None, &fixture.root, "test-key");
         web_policy::install_recovery(&inline, &fixture.root, "test-key", Some(&html));
@@ -1148,7 +1148,8 @@ mod tests {
         })).unwrap();
         let recovery_meta = |cell: &crate::bundle::BundleCell| super::super::WebEventMeta {
             server_url: fixture.root.clone(), kiosk_key:"test-key".into(), tenant_slug:"default".into(),
-            kiosk_id:"test".into(), display_id:"display".into(), view_id:cell.view_id.clone(), entity_id:None,
+            kiosk_id:"test".into(), display_id:"display".into(), layout_id:"fixture".into(),
+            profile:"test-recovered".into(), view_id:cell.view_id.clone(), entity_id:None,
             actions:super::super::resolved_web_actions(cell), web_permissions:cell.web_permissions.clone(),
         };
         let recovery_html = "<input id=recovered value=kept>";

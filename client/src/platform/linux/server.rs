@@ -146,6 +146,10 @@ pub fn startup_network_summary() -> (String, String) {
     format_startup_network_summary(&read_network_interfaces())
 }
 
+pub(super) fn web_profiles_dir() -> PathBuf {
+    state_dir().join("web-profiles")
+}
+
 #[cfg(test)]
 fn state_dir() -> PathBuf {
     static DIRECTORY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

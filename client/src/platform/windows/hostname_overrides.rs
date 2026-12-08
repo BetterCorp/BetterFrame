@@ -117,9 +117,8 @@ pub(super) fn refresh(server: &str) -> Result<(), String> {
     })
 }
 
-pub(super) fn profile(name: Option<&str>) -> Result<Option<ProfileRouting>, String> {
+pub(super) fn profile(name: &str) -> Result<Option<ProfileRouting>, String> {
     let Some(address) = crate::desktop_hostnames::proxy_address() else { return Ok(None); };
-    let name = name.unwrap_or("default");
     ROUTING.with(|routing| {
         let mut routing = routing.borrow_mut();
         let state = routing.as_mut().ok_or("Hostname routing is unavailable")?;

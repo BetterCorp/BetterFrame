@@ -5,6 +5,8 @@ pub use core::bundle;
 mod network;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod desktop_hostnames;
+#[cfg(test)]
+mod web_profile_fixture;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod native_hostname_resolver;
 mod trusted_cas;

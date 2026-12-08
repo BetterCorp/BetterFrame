@@ -156,6 +156,8 @@ struct WebEventMeta {
     tenant_slug: String,
     kiosk_id: String,
     display_id: String,
+    layout_id: String,
+    profile: String,
     view_id: Option<String>,
     entity_id: Option<String>,
     actions: Option<crate::bundle::WebActions>,
@@ -163,6 +165,9 @@ struct WebEventMeta {
 }
 
 thread_local! {
+    // A true value means the previous clear failed and can be retried.
+    static WEB_LAYOUT_RESETS: RefCell<HashMap<(String, String), bool>> = RefCell::new(HashMap::new());
+
     // Fallback decisions belong to a display's current layout visit, not the
     // camera configuration. Other displays may continue using the substream.
     static MAIN_FALLBACKS: RefCell<std::collections::HashSet<(String, String)>>
@@ -2110,7 +2115,30 @@ fn render_bundle_with_monitors(
                 let input = gtk::EventControllerLegacy::new();
                 input.set_propagation_phase(gtk::PropagationPhase::Capture);
                 let id = bd.id.clone();
+                let refresh_held = Cell::new(false);
                 input.connect_event(move |_, event| {
+                    if let Some(key) = event.downcast_ref::<gtk::gdk::KeyEvent>() {
+                        let value = key.keyval();
+                        let refresh = value == gtk::gdk::Key::F5
+                            || ((value == gtk::gdk::Key::r || value == gtk::gdk::Key::R)
+                                && event.modifier_state().contains(gtk::gdk::ModifierType::CONTROL_MASK));
+                        if refresh || (refresh_held.get() && event.event_type() == gtk::gdk::EventType::KeyRelease
+                            && matches!(value, gtk::gdk::Key::F5 | gtk::gdk::Key::r | gtk::gdk::Key::R))
+                        {
+                            if event.event_type() == gtk::gdk::EventType::KeyRelease {
+                                refresh_held.set(false);
+                            } else if event.event_type() == gtk::gdk::EventType::KeyPress && !refresh_held.replace(true) {
+                                if !identify_displays::is_active() {
+                                    if DISPLAYS.with(|ds| ds.borrow().get(&id).is_some_and(|st| st.is_asleep)) {
+                                        wake_display(Some(&id));
+                                    }
+                                    mark_activity(&id);
+                                    reset_layout_browser_data(&id);
+                                }
+                            }
+                            return gtk::glib::Propagation::Stop;
+                        }
+                    }
                     if matches!(
                         event.event_type(),
                         gtk::gdk::EventType::ButtonPress
@@ -2303,6 +2331,9 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
         return;
     };
 
+    let resetting_web = WEB_LAYOUT_RESETS.with(|resets| {
+        resets.borrow().get(&(display_id.to_string(), base_layout.id.clone())).copied()
+    });
     // Update per-display layout id BEFORE recomputing warm-cameras so the
     // union across displays is correct.
     let layout_changed = DISPLAYS.with(|ds| {
@@ -2589,13 +2620,17 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
                     none_cell()
                 }
             }
+            "html" | "web" if resetting_web.is_some() => {
+                let message = if resetting_web == Some(true) { "Press F5 to retry" } else { "Clearing session data" };
+                camera_error_cell("Web content", message)
+            }
             "html" => {
                 let html = cell.html_content.as_deref().unwrap_or("");
                 if html.trim().is_empty() {
                     none_cell()
                 } else {
                     let key = web_cell_key(display_id, layout_id, cell);
-                    let meta = web_event_meta(&bundle, display_id, cell, &server_url, &kiosk_key);
+                    let meta = web_event_meta(&bundle, display_id, layout_id, cell, &server_url, &kiosk_key);
                     let _ = ensure_web(
                         key.clone(),
                         WebSource::Html(html),
@@ -2631,6 +2666,7 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
                         Some(web_event_meta(
                             &bundle,
                             display_id,
+                            layout_id,
                             cell,
                             &server_url,
                             &kiosk_key,
@@ -3715,9 +3751,18 @@ fn web_cell_key(display_id: &str, layout_id: &str, cell: &BundleCell) -> WebKey 
     crate::core::smart_url::web_cell_key(display_id, layout_id, &comparable)
 }
 
+fn layout_browser_profile(bundle: &KioskBundle, server_url: &str, display: &str, layout: &str, cell: &BundleCell) -> String {
+    crate::core::smart_url::browser_profile(
+        &[server_url, &bundle.tenant_slug, &bundle.kiosk_id, display, layout],
+        &[&cell_id(cell)],
+        Some(cell),
+    )
+}
+
 fn web_event_meta(
     bundle: &KioskBundle,
     display_id: &str,
+    layout_id: &str,
     cell: &crate::bundle::BundleCell,
     server_url: &str,
     kiosk_key: &str,
@@ -3728,6 +3773,8 @@ fn web_event_meta(
         tenant_slug: bundle.tenant_slug.clone(),
         kiosk_id: bundle.kiosk_id.clone(),
         display_id: display_id.to_string(),
+        layout_id: layout_id.to_string(),
+        profile: layout_browser_profile(bundle, server_url, display_id, layout_id, cell),
         view_id: cell.view_id.clone(),
         entity_id: cell.entity_id.clone(),
         actions: resolved_web_actions(cell),
@@ -3814,7 +3861,18 @@ fn ensure_web(
     smart_config: Option<&crate::bundle::SmartUrlConfig>,
     event_meta: Option<WebEventMeta>,
 ) -> webkit6::WebView {
-    let cached = WARM_WEBVIEWS.with(|m| m.borrow().get(&key).map(|e| e.webview.clone()));
+    let (cached, replaced) = WARM_WEBVIEWS.with(|m| {
+        let mut entries = m.borrow_mut();
+        if let Some(entry) = entries.get(&key) {
+            if entry.event_meta.as_ref().map(|meta| &meta.profile) == event_meta.as_ref().map(|meta| &meta.profile) {
+                return (Some(entry.webview.clone()), None);
+            }
+        }
+        (None, entries.remove(&key))
+    });
+    if let Some(replaced) = replaced {
+        dispose_web_entry(replaced);
+    }
     if let Some(wv) = cached {
         WARM_WEBVIEWS.with(|m| {
             if let Some(e) = m.borrow_mut().get_mut(&key) {
@@ -3854,7 +3912,11 @@ fn ensure_web(
         permissions.audio = false;
         permissions.autoplay = false;
     }
-    let wv = web_policy::create(&permissions, server::demo_mode());
+    let session = match event_meta.as_ref() {
+        Some(meta) => web_policy::profile_session(&meta.profile, server::demo_mode()),
+        None => webkit6::NetworkSession::new_ephemeral(),
+    };
+    let wv = web_policy::create(&permissions, &session);
     web_policy::install(&wv, permissions, match &source { WebSource::Url(uri) => Some(*uri), WebSource::Html(_) => None }, server_url, kiosk_key);
     wv.set_vexpand(true);
     wv.set_hexpand(true);
@@ -4677,6 +4739,66 @@ fn web_keys_for_layout(
     }
 }
 
+fn dispose_web_entry(entry: WebEntry) {
+    if let Some(controller) = &entry.smart_url { controller.stop(); }
+    if entry.webview.parent().is_some() { entry.webview.unparent(); }
+    webkit6::prelude::WebViewExt::stop_loading(&entry.webview);
+}
+
+fn reset_layout_browser_data(display: &str) {
+    let Some(layout) = DISPLAYS.with(|displays| {
+        displays.borrow().get(display)?.current_layout_id.clone()
+    }) else { return };
+    let Some(bundle) = CURRENT_BUNDLE.with(|bundle| bundle.borrow().clone()) else { return };
+    let Some((server, _)) = CURRENT_AUTH.with(|auth| auth.borrow().clone()) else { return };
+    let displays = bundle.normalized_displays();
+    let Some(layout_cells) = displays.iter().find(|item| item.id == display)
+        .and_then(|item| item.layouts.iter().find(|item| item.id == layout))
+        .map(|item| &item.cells) else { return };
+    let profiles = layout_cells.iter()
+        .filter(|cell| matches!(cell.content_type.as_str(), "web" | "html"))
+        .map(|cell| layout_browser_profile(&bundle, &server, display, &layout, cell))
+        .collect::<std::collections::HashSet<_>>();
+    if profiles.is_empty() { return; }
+    let scope = (display.to_string(), layout);
+    if WEB_LAYOUT_RESETS.with(|resets| resets.borrow_mut().insert(scope.clone(), false)) == Some(false) {
+        return;
+    }
+    // Hold each session while the current views are closed and data is deleted.
+    let sessions: Vec<_> = profiles.iter().map(|name| web_policy::profile_session(name, server::demo_mode())).collect();
+    let removed = WARM_WEBVIEWS.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        let keys: Vec<_> = pool.iter().filter(|(_, entry)| {
+            entry.event_meta.as_ref().is_some_and(|meta| meta.display_id == scope.0 && meta.layout_id == scope.1)
+        }).map(|(key, _)| key.clone()).collect();
+        keys.into_iter().filter_map(|key| pool.remove(&key)).collect::<Vec<_>>()
+    });
+    removed.into_iter().for_each(dispose_web_entry);
+    render_layout_inner(&scope.0, &scope.1, true);
+    let clears: Vec<_> = sessions.iter().map(|session| {
+        let manager = session.website_data_manager()?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        manager.clear(webkit6::WebsiteDataTypes::ALL, gtk::glib::TimeSpan::from_microseconds(0),
+            None::<&gtk::gio::Cancellable>, move |result| { let _ = send.send(result.is_ok()); });
+        Some(receive)
+    }).collect();
+    gtk::glib::spawn_future_local(async move {
+        let mut success = true;
+        for clear in clears {
+            success &= match clear { Some(done) => done.await.unwrap_or(false), None => false };
+        }
+        drop(sessions);
+        WEB_LAYOUT_RESETS.with(|resets| {
+            let mut resets = resets.borrow_mut();
+            if success { resets.remove(&scope); } else { resets.insert(scope.clone(), true); }
+        });
+        if DISPLAYS.with(|displays| displays.borrow().get(&scope.0)
+            .is_some_and(|display| display.current_layout_id.as_deref() == Some(scope.1.as_str()))) {
+            render_layout_inner(&scope.0, &scope.1, true);
+        }
+    });
+}
+
 /// A removed/edited auth configuration must stop even on a hidden page.
 fn purge_obsolete_webviews(valid: &std::collections::HashSet<WebKey>) {
     let removed = WARM_WEBVIEWS.with(|pool| {
@@ -4684,11 +4806,7 @@ fn purge_obsolete_webviews(valid: &std::collections::HashSet<WebKey>) {
         let keys: Vec<_> = pool.keys().filter(|key| !valid.contains(*key)).cloned().collect();
         keys.into_iter().filter_map(|key| pool.remove(&key)).collect::<Vec<_>>()
     });
-    for entry in removed {
-        if let Some(controller) = &entry.smart_url { controller.stop(); }
-        if entry.webview.parent().is_some() { entry.webview.unparent(); }
-        webkit6::prelude::WebViewExt::stop_loading(&entry.webview);
-    }
+    removed.into_iter().for_each(dispose_web_entry);
 }
 
 /// Apply hot/warm/cooling state to the WebView pool. Mirror of
@@ -5772,4 +5890,53 @@ pub fn test_local_api() {
     });
     pairing.close();
     println!("Generic local API renderer controls, live state and timed restoration passed");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires GTK and WebKit"]
+fn linux_entity_storage_and_layout_reset_regression() {
+    let fixture = crate::web_profile_fixture::Fixture::new();
+    gtk::init().unwrap();
+    gstreamer::init().unwrap();
+    let app = Application::builder().application_id("cloud.betterframe.EntityProfileTest").build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let pairing = ApplicationWindow::builder().application(&app).build();
+    let bundle = serde_json::from_value(fixture.bundle("Fixture", 0)).unwrap();
+    render_bundle_with_monitors(&app, &pairing, bundle, &fixture.origin, "test", None);
+
+    let wait = |phase: &str, entities: std::ops::Range<usize>, visits| {
+        let context = gtk::glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !fixture.received(phase, entities.clone(), visits) {
+            assert!(Instant::now() < deadline, "timed out waiting for {phase} {entities:?}");
+            while context.pending() { context.iteration(false); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let report = |layout: &str, phase: &str| {
+        WARM_WEBVIEWS.with(|pool| {
+            for entry in pool.borrow().values().filter(|entry| entry.event_meta.as_ref().is_some_and(|meta| meta.layout_id == layout)) {
+                use webkit6::prelude::*;
+                entry.webview.evaluate_javascript(
+                    &format!("window.report('{phase}'); undefined"), None, None,
+                    None::<&gtk::gio::Cancellable>, |_| {},
+                );
+            }
+        });
+    };
+    wait("ready", 0..4, 1);
+    report("layout-0", "verified");
+    wait("verified", 0..4, 1);
+    fixture.assert_samples("verified", 0..4, 0, false);
+    render_layout_inner("display", "layout-1", false);
+    wait("ready", 4..5, 1);
+    render_layout_inner("display", "layout-0", false);
+    reset_layout_browser_data("display");
+    wait("ready", 0..4, 2);
+    fixture.assert_samples("before", 0..4, 1, true);
+    render_layout_inner("display", "layout-1", false);
+    report("layout-1", "other-layout");
+    wait("other-layout", 4..5, 1);
+    fixture.assert_samples("other-layout", 4..5, 0, false);
 }

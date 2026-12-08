@@ -120,6 +120,7 @@ test("CA page shows tenant-wide policy and explains Windows manual action", () =
   assert.doesNotMatch(html, /<script>bad|name="ca_ids"/);
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /Every kiosk in this tenant/);
+  assert.match(html, /Updater service runs as LocalSystem.*desktop agent applies certificates/);
   assert.match(html, /Manual action required/);
   assert.match(html, /href="#manual-windows-ca"/);
   assert.match(html, /Download Windows .cer/);

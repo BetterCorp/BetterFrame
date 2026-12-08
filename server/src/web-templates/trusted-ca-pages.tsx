@@ -29,7 +29,7 @@ export function TrustedCasPage(props: { user?: string; error?: string; cas: Trus
     </tbody></table></div> : <p>No CA certificates have been added.</p>}
     <section class="card" id="manual-windows-ca">
       <h2>Windows manual action</h2>
-      <p>The Windows agent needs administrator rights to change machine trust. If the kiosk reports manual action, use an administrator account on that kiosk.</p>
+      <p>The BetterFrame Updater service runs as LocalSystem and manages app updates. The signed-in desktop agent applies certificates and needs elevation to change machine trust. If the kiosk reports manual action, use an administrator account on that kiosk.</p>
       <ol>
         <li>To install a missing root, select <strong>Download Windows .cer</strong> in the library. Open the file and choose <strong>Install Certificate → Local Machine → Place all certificates in the following store → Trusted Root Certification Authorities</strong>.</li>
         <li>To remove a root that BetterFrame previously requested, open <code>certlm.msc</code> and go to <strong>Trusted Root Certification Authorities → Certificates</strong>. Match the Windows thumbprint for that exact root before removing it.</li>

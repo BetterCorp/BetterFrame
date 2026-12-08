@@ -20,10 +20,12 @@ Platform behavior
   NoNewPrivileges player without sudo. Trust affects the system. The player is
   restarted after a changed trust set, so WebKit discards existing TLS sessions.
   The persisted desired set is restored before the kiosk starts after an OS update.
-- Windows: the elevated agent provisions the machine Root store, journals only
-  roots it adds, and restarts the renderer after changes. Trust affects all users
-  and applications on that machine. When the agent lacks rights to change the
-  store, use a Windows administrator account on the kiosk. Download **Windows
+- Windows: the BetterFrame Updater service runs as LocalSystem and manages app
+  updates. The desktop agent runs under the signed-in user's account and needs
+  elevation to change the machine Root store. It journals the roots it adds and
+  restarts the renderer after changes. Trust affects all users and applications on
+  that machine. If the kiosk reports manual action, use a Windows administrator
+  account on the kiosk. Download **Windows
   .cer** for the missing root, open it, and select **Install Certificate → Local
   Machine → Place all certificates in the following store → Trusted Root
   Certification Authorities**. To remove a previously requested root, open

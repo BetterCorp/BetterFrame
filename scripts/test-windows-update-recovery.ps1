@@ -9,6 +9,11 @@ $originalVersion = $env:BF_BUILD_VERSION
 $originalKey = $env:BF_FIRMWARE_SIGNING_PUBLIC_KEY
 $originalFlags = $env:RUSTFLAGS
 $server = $null
+$tlsServer = $null
+$tlsRoot = $null
+$policyRoot = $null
+$trustRegistry = 'HKLM:\SOFTWARE\BetterCorp\BetterFrame\TrustedCAs'
+$approvedRegistry = $false
 New-Item -ItemType Directory -Force $fixture | Out-Null
 $candle = Join-Path $env:WIX 'bin/candle.exe'
 $light = Join-Path $env:WIX 'bin/light.exe'
@@ -147,6 +152,55 @@ class Client {
         return $health.version -eq '1.0.1'
     } 'Service restart did not recover the interrupted transaction' 180
     Write-Host 'Interrupted transaction recovered from its durable journal with the desktop stopped.'
+    # Exercise CA provisioning through the installed LocalSystem service with a
+    # fixture HTTPS coordinator and with the desktop stopped.
+    Stop-Service BetterFrameUpdater
+    Get-Process betterframe-windows-client -ErrorAction SilentlyContinue | Stop-Process -Force
+    if (Test-Path $trustRegistry) { throw 'Test refuses to replace a machine approval' }
+    $tls = (New-Item -ItemType Directory -Force "$fixture/tls").FullName
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=BetterFrame Test TLS Root' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$tls/ca.key" -out "$tls/ca.pem"
+    if ($LASTEXITCODE -ne 0) { throw 'TLS fixture root generation failed' }
+    openssl req -new -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -keyout "$tls/server.key" -out "$tls/server.csr"
+    if ($LASTEXITCODE -ne 0) { throw 'TLS fixture request generation failed' }
+    Set-Content -LiteralPath "$tls/server.ext" -Encoding ascii -Value @('subjectAltName=IP:127.0.0.1', 'extendedKeyUsage=serverAuth', 'basicConstraints=critical,CA:FALSE')
+    openssl x509 -req -days 1 -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -extfile "$tls/server.ext" -out "$tls/server.pem"
+    if ($LASTEXITCODE -ne 0) { throw 'TLS fixture certificate generation failed' }
+    openssl x509 -in "$tls/ca.pem" -outform DER -out "$tls/ca.cer"
+    if ($LASTEXITCODE -ne 0) { throw 'TLS fixture root conversion failed' }
+    $tlsRoot = Import-Certificate -FilePath "$tls/ca.cer" -CertStoreLocation Cert:\LocalMachine\Root
+    $policyRoot = New-SelfSignedCertificate -Type Custom -Subject 'CN=BetterFrame Test Managed Root' -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyUsage CertSign,CRLSign -TextExtension @('2.5.29.19={critical}{text}ca=1') -CertStoreLocation Cert:\CurrentUser\My
+    $fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($policyRoot.RawData)).ToLowerInvariant()
+    $pem = "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($policyRoot.RawData, 'InsertLineBreaks') + "`n-----END CERTIFICATE-----`n"
+    $roots = @(@{pem=$pem;fingerprint_sha256=$fingerprint})
+    Write-Json "$tls/control.json" @{policy=@{tenant_id='wrong-tenant';trusted_cas=$roots}}
+    $tlsServer = Start-Process python -ArgumentList "`"$serverScript`" `"$tls`" `"$tls/server.pem`" `"$tls/server.key`"" -PassThru
+    Wait-For { Test-Path "$tls/port" } 'Mock HTTPS coordinator did not start' 30
+    $secureOrigin = 'https://127.0.0.1:' + (Get-Content "$tls/port" -Raw)
+    New-Item -Path $trustRegistry -Force | Out-Null
+    $approvedRegistry = $true
+    New-ItemProperty -Path $trustRegistry -Name Coordinator -PropertyType String -Value "$secureOrigin|approved-tenant" | Out-Null
+    Write-Json "$stateDir/state.json" @{server_url=$secureOrigin;kiosk_key='disposable-test-key';demo=$false}
+    $installedRoot = 'Cert:\LocalMachine\Root\' + $policyRoot.Thumbprint
+    Start-Service BetterFrameUpdater
+    Wait-For {
+        (Get-Content "$updateDir/updater.log" -Raw -ErrorAction SilentlyContinue) -match 'Trusted CAs: Coordinator CA policy belongs to a different tenant'
+    } 'CA service did not reject another tenant policy' 45
+    if (Test-Path $installedRoot) { throw 'The service installed a root from the wrong tenant' }
+    Write-Json "$tls/control.json" @{policy=@{tenant_id='approved-tenant';trusted_cas=$roots}}
+    Wait-For { Test-Path $installedRoot } 'LocalSystem did not install the approved policy root' 70
+    Wait-For {
+        (Get-Content "$tls/requests.log" -Raw -ErrorAction SilentlyContinue) -match '"state": "applied"'
+    } 'The CA service did not report applied policy' 70
+    Write-Json "$tls/control.json" @{deny=$true;policy=@{tenant_id='approved-tenant';trusted_cas=@()}}
+    Wait-For {
+        (Get-Content "$updateDir/updater.log" -Raw -ErrorAction SilentlyContinue) -match 'Trusted CAs: The approved coordinator returned HTTP 403'
+    } 'CA service did not observe the denied policy check' 70
+    if (-not (Test-Path $installedRoot)) { throw 'An unauthorized response removed a trusted root' }
+    Write-Json "$tls/control.json" @{policy=@{tenant_id='approved-tenant';trusted_cas=@()}}
+    Wait-For { -not (Test-Path $installedRoot) } 'The service did not remove the withdrawn root' 70
+    if (-not (Test-Path ('Cert:\LocalMachine\Root\' + $tlsRoot.Thumbprint))) { throw 'An unrelated machine root was removed' }
+    if ((Get-ItemProperty -Path $trustRegistry -Name Generation).Generation -le 0) { throw 'Trusted CA changes did not notify the desktop' }
+    Write-Host 'LocalSystem applied and reported verified tenant CA policy, preserved trust on denial, and removed the withdrawn root.'
 } finally {
     Stop-Service BetterFrameUpdater -ErrorAction SilentlyContinue
     Get-Process betterframe-windows-client -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -155,6 +209,13 @@ class Client {
     foreach ($product in $installer.RelatedProducts('{C57DAC79-D926-492A-800D-190630390291}')) {
         Invoke-Msi "/x $product /qn /norestart"
     }
+    if ($tlsServer -and -not $tlsServer.HasExited) { Stop-Process -Id $tlsServer.Id -Force }
+    if ($approvedRegistry) { Remove-Item -Path $trustRegistry -Force -ErrorAction SilentlyContinue }
+    if ($policyRoot) {
+        Remove-Item ('Cert:\LocalMachine\Root\' + $policyRoot.Thumbprint) -Force -ErrorAction SilentlyContinue
+        Remove-Item ('Cert:\CurrentUser\My\' + $policyRoot.Thumbprint) -Force -ErrorAction SilentlyContinue
+    }
+    if ($tlsRoot) { Remove-Item ('Cert:\LocalMachine\Root\' + $tlsRoot.Thumbprint) -Force -ErrorAction SilentlyContinue }
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
     Remove-Item "$stateDir/state.json", "$stateDir/runtime-health.json" -Force -ErrorAction SilentlyContinue
     $env:BF_BUILD_VERSION = $originalVersion

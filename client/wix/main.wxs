@@ -32,6 +32,7 @@
          to the previously verified package after failed local health checks. -->
     <Property Id="BF_RELEASE_VERSION" Value="$(env.BF_BUILD_VERSION)" />
     <Property Id="BF_UPDATE_TARGET" Value="windows-x64" />
+    <Property Id="BF_TRUSTED_CA_COORDINATOR" Secure="yes" />
     <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" CompressionLevel="high" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
@@ -79,6 +80,12 @@
               <ServiceControl Id="ControlUpdater" Name="BetterFrameUpdater"
                   Start="install" Stop="both" Remove="uninstall" Wait="yes" />
             </Component>
+            <!-- Preserve individual machine approval on unattended updates and repair. -->
+            <Component Id="TrustedCaCoordinator" Guid="*" Win64="yes" Permanent="yes" NeverOverwrite="yes">
+              <Condition>BF_TRUSTED_CA_COORDINATOR</Condition>
+              <RegistryValue Root="HKLM" Key="Software\BetterCorp\BetterFrame\TrustedCAs"
+                  Name="Coordinator" Type="string" Value="[BF_TRUSTED_CA_COORDINATOR]" KeyPath="yes" />
+            </Component>
             <Component Id="LicenseSummaryFile" Guid="*">
               <File Id="LicenseSummary" Source="..\LICENSE.md" KeyPath="yes" />
             </Component>
@@ -113,6 +120,7 @@
       <ComponentRef Id="ClientBinary" />
       <ComponentRef Id="DesktopStartup" />
       <ComponentRef Id="UpdaterService" />
+      <ComponentRef Id="TrustedCaCoordinator" />
       <ComponentRef Id="LicenseSummaryFile" />
       <ComponentRef Id="LicenseAgplFile" />
       <ComponentRef Id="LicenseCommercialFile" />

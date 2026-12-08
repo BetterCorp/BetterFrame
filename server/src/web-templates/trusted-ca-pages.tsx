@@ -3,7 +3,7 @@ import { escapeOverlayAttribute as esc } from "../shared/overlays.js";
 import { activeTrustedCas, MAX_TRUSTED_CAS, trustedCaRevision, type TrustedCa, type TrustedCaStatus } from "../shared/trusted-cas.js";
 import type { Kiosk } from "../shared/types.js";
 
-export function TrustedCasPage(props: { user?: string; error?: string; cas: TrustedCa[]; kiosks: Kiosk[];
+export function TrustedCasPage(props: { user?: string; error?: string; tenantId?: string; cas: TrustedCa[]; kiosks: Kiosk[];
   reports: Array<TrustedCaStatus & { kiosk_id: string; reported_at: string }> }) {
   const active = activeTrustedCas(props.cas);
   const desired = trustedCaRevision(active);
@@ -28,8 +28,15 @@ export function TrustedCasPage(props: { user?: string; error?: string; cas: Trus
         <form method="post" action={`/admin/trusted-cas/${ca.id}/delete`}><button class="btn btn-danger" type="submit">Remove from all kiosks</button></form></td></tr>)}
     </tbody></table></div> : <p>No CA certificates have been added.</p>}
     <section class="card" id="manual-windows-ca">
-      <h2>Windows manual action</h2>
-      <p>The BetterFrame Updater service runs as LocalSystem and manages app updates. The signed-in desktop agent applies certificates and needs elevation to change machine trust. If the kiosk reports manual action, use an administrator account on that kiosk.</p>
+      <h2>Windows kiosk setup</h2>
+      <p>The BetterFrame Updater service applies the tenant’s roots after a device administrator approves its HTTPS coordinator and tenant. Apply the approval once through your Windows device management policy or an elevated PowerShell session.</p>
+      {props.tenantId ? <p>Tenant ID <code>{esc(props.tenantId)}</code></p> : ""}
+      <pre><code>{esc(String.raw`$path = 'HKLM:\SOFTWARE\BetterCorp\BetterFrame\TrustedCAs'
+New-Item -Path $path -Force | Out-Null
+New-ItemProperty -Path $path -Name Coordinator -PropertyType String -Value 'https://YOUR-KIOSK-COORDINATOR|${props.tenantId?.replaceAll("'", "''") ?? "YOUR-TENANT-ID"}' -Force`)}</code></pre>
+      <p>Use the exact HTTPS origin shown for the enrolled kiosk. Its Windows system trust must already recognize the coordinator. Keep the kiosk connected and check for <strong>Applied</strong>.</p>
+      <h3>Manual certificate changes</h3>
+      <p>For a root installed manually or by an older desktop agent, use a Windows administrator account on the kiosk.</p>
       <ol>
         <li>To install a missing root, select <strong>Download Windows .cer</strong> in the library. Open the file and choose <strong>Install Certificate → Local Machine → Place all certificates in the following store → Trusted Root Certification Authorities</strong>.</li>
         <li>To remove a root that BetterFrame previously requested, open <code>certlm.msc</code> and go to <strong>Trusted Root Certification Authorities → Certificates</strong>. Match the Windows thumbprint for that exact root before removing it.</li>

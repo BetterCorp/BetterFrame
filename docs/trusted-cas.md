@@ -20,18 +20,21 @@ Platform behavior
   NoNewPrivileges player without sudo. Trust affects the system. The player is
   restarted after a changed trust set, so WebKit discards existing TLS sessions.
   The persisted desired set is restored before the kiosk starts after an OS update.
-- Windows: the BetterFrame Updater service runs as LocalSystem and manages app
-  updates. The desktop agent runs under the signed-in user's account and needs
-  elevation to change the machine Root store. It journals the roots it adds and
-  restarts the renderer after changes. Trust affects all users and applications on
-  that machine. If the kiosk reports manual action, use a Windows administrator
-  account on the kiosk. Download **Windows
-  .cer** for the missing root, open it, and select **Install Certificate → Local
-  Machine → Place all certificates in the following store → Trusted Root
-  Certification Authorities**. To remove a previously requested root, open
-  `certlm.msc`, open **Trusted Root Certification Authorities → Certificates**,
-  and match the exact Windows thumbprint in the kiosk report before removing it.
-  The kiosk reports **Applied** after it checks the corrected store.
+- Windows: the MSI-installed BetterFrame Updater runs as LocalSystem and applies
+  CA policy separately from app updates. Approve the exact enrolled HTTPS
+  coordinator and tenant once in the machine registry using elevated PowerShell
+  or your Windows device management policy. The Trusted CAs page shows the command
+  and tenant ID. For new kiosks, administrators can also supply
+  `BF_TRUSTED_CA_COORDINATOR="https://kiosk-coordinator.example|TENANT_ID"`
+  as a property when installing the MSI. The coordinator must already be trusted
+  by Windows. The service
+  reads the kiosk credential to authenticate directly over HTTPS. Its approved
+  origin, tenant, ownership journal and policy receipts are protected from the
+  standard Entra kiosk account. Refused or unreachable policy retains machine roots.
+  The service removes roots it installed when the coordinator withdraws them and
+  signals the desktop to restart its renderer. Manual roots and roots installed
+  by older desktop agents remain administrator-managed. A desktop pairing reset
+  clears user state. The approved machine trust policy stays in effect.
 - Android: device/profile owners install and remove user CAs through
   DevicePolicyManager. The app opts into user-root trust. Unmanaged devices need
   manual installation/removal through Android Settings; the admin page provides

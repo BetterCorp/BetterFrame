@@ -1,32 +1,15 @@
-# Single entrypoint for release automation.
-#
-# Triggers:
-#   - push to master       → auto-tag next patch from latest tag + -dev.<sha>,
-#                            create prerelease, invoke build.yml
-#   - push of v* tag       → build that exact version/channel and create or
-#                            update its release
-#
-# Build steps live in build.yml and android-release.yml (reusable). This file owns versioning
-# + release creation. Every channel builds the kiosk binary and Pi image.
-
+# Signed version tags are the release entrypoint. A dispatch can retry an existing tag.
+# Build steps live in build.yml and android-release.yml.
 name: release
 
 on:
   push:
-    branches:
-      - master
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      bump:
-        description: "Force a tagged dev release (one-off)."
-        type: boolean
-        default: false
 
 concurrency:
   group: release-${{ github.ref }}
-  # A newer master push must not interrupt an active multi-service deployment.
   cancel-in-progress: false
 
 permissions:
@@ -37,6 +20,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+      - name: Require an existing version tag
+        run: |
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || { echo "Select a signed version tag"; exit 1; }
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -96,37 +82,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          short=$(git rev-parse --short HEAD)
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || exit 1
+          requested_tag="${GITHUB_REF#refs/tags/}"
+          requested_version="${requested_tag#v}"
+          identifier='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
+          version_pattern="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|dev)\.${identifier}(\.${identifier})*)?$"
+          [[ "$requested_version" =~ $version_pattern ]] \
+            || { echo "Invalid release tag: $requested_tag" >&2; exit 1; }
+          # Alpha is a prerelease on the existing dev channel. Read the
+          # first identifier so e.g. dev.build-beta stays on that channel.
+          case "${requested_version#*-}" in
+            beta.*) channel=beta ;;
+            alpha.*|dev.*) channel=dev ;;
+            *) channel=stable ;;
+          esac
+          version="$requested_version"
+          tag="$requested_tag"
 
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            requested_tag="${GITHUB_REF#refs/tags/}"
-            requested_version="${requested_tag#v}"
-            identifier='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
-            version_pattern="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|dev)\.${identifier}(\.${identifier})*)?$"
-            [[ "$requested_version" =~ $version_pattern ]] \
-              || { echo "Invalid release tag: $requested_tag" >&2; exit 1; }
-            # Alpha is a prerelease on the existing dev channel. Read the
-            # first identifier so e.g. dev.build-beta stays on that channel.
-            case "${requested_version#*-}" in
-              beta.*) channel=beta ;;
-              alpha.*|dev.*) channel=dev ;;
-              *) channel=stable ;;
-            esac
-            version="$requested_version"
-            tag="$requested_tag"
-          else
-            channel=dev
-            latest=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname \
-              | head -1 || true)
-            if [ -z "$latest" ]; then latest="v0.0.0"; fi
-            base="${latest#v}"
-            base="${base%%-*}"
-            IFS=. read -r MAJ MIN PAT <<< "$base"
-            # The prefix keeps even a zero-leading, digit-only SHA identifier
-            # non-numeric, as required by SemVer prerelease rules.
-            version="${MAJ}.${MIN}.$((PAT + 1))-dev.g${short}"
-            tag="v${version}"
-          fi
           build_image=true
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -135,21 +107,14 @@ jobs:
           echo "ref=$GITHUB_SHA"    >> "$GITHUB_OUTPUT"
           echo "build_image=$build_image" >> "$GITHUB_OUTPUT"
 
-      - name: Create / ensure release record (lightweight tag for master pushes)
+      - name: Create / ensure release record for the signed tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG:     ${{ steps.compute.outputs.tag }}
           CHANNEL: ${{ steps.compute.outputs.channel }}
         run: |
           set -e
-          # Master builds create an annotated dev tag; pushed tags already
-          # identify the exact release to build.
-          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-            git config user.email "actions@github.com"
-            git config user.name  "github-actions[bot]"
-            git tag -a "$TAG" -m "Auto-tag $TAG ($CHANNEL)"
-            git push origin "$TAG"
-          fi
+          git rev-parse --verify "refs/tags/$TAG^{commit}" >/dev/null
           # Create release if missing. Mark dev/beta as prerelease.
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             extra=""

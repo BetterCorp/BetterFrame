@@ -23,7 +23,7 @@ try {
     $env:BF_CA_STATE = $directory
     $env:BF_CA_REQUEST = Join-Path $directory 'request.json'
     $env:BF_CA_REPORT = Join-Path $directory 'report.json'
-    $script = Join-Path $PSScriptRoot '../client/src/platform/windows/trusted-cas.ps1'
+    $script = Join-Path $PSScriptRoot '../client/windows-updater/src/trusted-cas.ps1'
     function Apply($Cas, $Expected, $ScriptPath = $script) {
         @{ trusted_cas = @($Cas) } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $env:BF_CA_REQUEST -Encoding utf8
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ScriptPath

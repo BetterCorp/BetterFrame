@@ -110,16 +110,10 @@ class ReleaseVersionTests(unittest.TestCase):
         with self.assertRaisesRegex(self.deployment.DeploymentError, "version label is missing or invalid"):
             self.deployment.prevent_stale_deployment(containers, self.commit, "1.2.3-beta.01")
 
-    def test_automatic_dev_release_handles_zero_leading_numeric_git_sha(self):
-        script = 'GITHUB_REF=refs/heads/master\ngit() { case "$1" in rev-parse) echo 0123456 ;; tag) echo v1.2.3 ;; *) return 1 ;; esac; }\n' + self.release
-        result, output = self.validate(script, "unused")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        version = "1.2.4-dev.g0123456"
-        self.assertIn(f"version={version}\n", output)
-        self.deployment.validate_inputs("v" + version, self.commit)
-        for validation in (self.android, self.easy1):
-            result, _ = self.validate(validation, version)
-            self.assertEqual(result.returncode, 0, result.stderr)
+    def test_branch_dispatch_cannot_generate_an_unsigned_release(self):
+        result, output = self.validate("GITHUB_REF=refs/heads/master\n" + self.release, "unused")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "")
 
 
 class FirmwareImportTests(unittest.TestCase):

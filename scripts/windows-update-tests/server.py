@@ -3,6 +3,7 @@ import hashlib
 import http.server
 import json
 import pathlib
+import ssl
 import sys
 import urllib.parse
 
@@ -10,7 +11,31 @@ root = pathlib.Path(sys.argv[1])
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
+    def do_POST(self):
+        if self.path != "/api/kiosk/trusted-cas" or len(sys.argv) != 4:
+            self.send_error(404)
+            return
+        if self.headers.get("Authorization") != "Bearer disposable-test-key":
+            self.send_error(401)
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        control = json.loads((root / "control.json").read_text(encoding="utf-8-sig"))
+        with (root / "requests.log").open("a") as log:
+            log.write(json.dumps(request) + "\n")
+        if control.get("deny") or request["tenant_id"] != "approved-tenant":
+            self.send_error(403)
+            return
+        data = json.dumps(control["policy"]).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
+        if len(sys.argv) == 4:
+            self.send_error(404)
+            return
         url = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(url.query)
         config = json.loads((root / "control.json").read_text(encoding="utf-8-sig"))
@@ -42,5 +67,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+if len(sys.argv) == 4:
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(sys.argv[2], sys.argv[3])
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
 (root / "port").write_text(str(server.server_port))
 server.serve_forever()

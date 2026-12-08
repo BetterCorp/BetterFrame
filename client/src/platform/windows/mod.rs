@@ -392,7 +392,6 @@ async fn run_agent(server_url: String, app: Arc<Mutex<Option<Child>>>) -> Result
         latest.server_url = server_url;
         Ok(())
     })?;
-    if trusted_cas::reconcile_cached() { restart_app(&app)?; }
     // The renderer reads protected cached state independently. Start it before
     // regional discovery so an offline upgrade keeps showing the saved display.
     start_app(&app)?;
@@ -436,18 +435,19 @@ async fn run_agent(server_url: String, app: Arc<Mutex<Option<Child>>>) -> Result
             }
         });
     }
+    tokio::spawn(trusted_cas::watch_machine_trust(app.clone()));
+
     {
         let state = state.clone();
-        let app_for_trust = app.clone();
+        let app_for_network = app.clone();
         tokio::spawn(async move {
             loop {
                 let snapshot = state.lock().unwrap().clone();
                 if let Some(key) = snapshot.kiosk_key.as_deref() {
                     match heartbeat(&snapshot.server_url, key, &snapshot).await {
                         Ok((next, routing_changed)) => {
-                            let trust_changed = tokio::task::spawn_blocking(trusted_cas::reconcile_cached).await.unwrap_or(false);
-                            if trust_changed || routing_changed {
-                                if let Err(error) = restart_app(&app_for_trust) { warn!("restart renderer after network settings changed: {error}"); }
+                            if routing_changed {
+                                if let Err(error) = restart_app(&app_for_network) { warn!("restart renderer after network settings changed: {error}"); }
                             }
                             match update_state(|latest| {
                                 latest.managed_config_applied_version = next.managed_config_applied_version;
@@ -941,7 +941,7 @@ async fn heartbeat(
         .post(format!("{server_url}/api/kiosk/heartbeat"))
         .bearer_auth(key)
         .json(&serde_json::json!({
-            "trusted_ca_status": trusted_cas::trust_report(),
+            "trusted_ca_status": trusted_cas::unapproved_report(server_url),
             "hostname_policy_status": hostname_overrides::report(),
             "bundle_version": state.bundle_version.as_deref(),
             "kiosk_app_version": kiosk_app_version(),

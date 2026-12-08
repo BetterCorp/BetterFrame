@@ -120,7 +120,8 @@ test("CA page shows tenant-wide policy and explains Windows manual action", () =
   assert.doesNotMatch(html, /<script>bad|name="ca_ids"/);
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /Every kiosk in this tenant/);
-  assert.match(html, /Updater service runs as LocalSystem.*desktop agent applies certificates/);
+  assert.match(html, /Updater service applies the tenant’s roots/);
+  assert.match(html, /New-ItemProperty/);
   assert.match(html, /Manual action required/);
   assert.match(html, /href="#manual-windows-ca"/);
   assert.match(html, /Download Windows .cer/);
@@ -251,4 +252,39 @@ test("canonical PEM expansion is rejected at upload and certificate validity use
   const now = Date.parse("2030-01-01T00:00:00.000Z");
   const valid = { ...ca, not_before: "2029-01-01T00:00:00.000Z", not_after: "2031-01-01T00:00:00.000Z" };
   assert.deepEqual(activeTrustedCas([valid, { ...valid, id: "expired", not_after: "2030-01-01T00:00:00.000Z" }, { ...valid, id: "future", not_before: "2030-01-01T00:00:00.001Z" }], now), [valid]);
+});
+
+test("the Windows service can read and report only its approved tenant CA policy", async () => {
+  const app = new H3();
+  app.use(event => {
+    if (event.req.headers.get("authorization") === "Bearer paired") {
+      event.context.verifiedKiosk = { id: "player", key_hash: "current-key", tenant_id: "approved" };
+    }
+  });
+  let active = [ca];
+  const reports: unknown[] = [];
+  registerKioskRoutes(app, {
+    listActiveTrustedCas: async () => active,
+    reportTrustedCas: async (_id: string, report: unknown, keyHash: string) => {
+      assert.equal(keyHash, "current-key");
+      reports.push(report);
+    },
+  } as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, "");
+  const status = { revision: trustedCaRevision([ca]), state: "applied", message: "" };
+  const send = (tenantId: string, authorization = "Bearer paired") => app.request("https://bf.test/api/kiosk/trusted-cas", {
+    method: "POST",
+    headers: { authorization, "content-type": "application/json" },
+    body: JSON.stringify({ tenant_id: tenantId, status }),
+  });
+  assert.equal((await send("approved", "Bearer unknown")).status, 401);
+  assert.equal((await send("other-tenant")).status, 403);
+  assert.deepEqual(reports, []);
+  const allowed = await send("approved");
+  assert.equal(allowed.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await allowed.json(), { tenant_id: "approved", trusted_cas: [{ pem: ca.pem, fingerprint_sha256: ca.fingerprint_sha256 }] });
+  assert.deepEqual(reports, [status]);
+  active = [];
+  assert.deepEqual(await (await send("approved")).json(), { tenant_id: "approved", trusted_cas: [] });
+  active = Array(33).fill(ca);
+  assert.equal((await send("approved")).status, 409);
 });

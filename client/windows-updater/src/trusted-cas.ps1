@@ -1,4 +1,4 @@
-# Embedded in the signed player. Input and output paths are data, never executable text.
+# Embedded in the signed Windows updater service. Input and output paths are data, never executable text.
 $ErrorActionPreference = 'Stop'
 function Write-AtomicJson($Path, $Value) {
     $temporary = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
@@ -16,7 +16,9 @@ function Hash-Bytes([byte[]] $Bytes) {
 $report = @{ revision = (Hash-Bytes ([byte[]]@())); state = 'error'; message = '' }
 $changed = $false
 $store = $null
+$ownershipLock = $null
 try {
+    $ownershipLock = [IO.File]::Open((Join-Path $env:BF_CA_STATE 'ownership.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $cas = @((Get-Content -LiteralPath $env:BF_CA_REQUEST -Raw | ConvertFrom-Json).trusted_cas)
     if ($cas.Count -gt 32) { throw 'At most 32 CA certificates are supported' }
     $report.revision = Hash-Bytes ([Text.Encoding]::UTF8.GetBytes((@($cas | ForEach-Object { $_.fingerprint_sha256 } | Sort-Object -CaseSensitive) -join "`n")))
@@ -135,6 +137,7 @@ public static class BetterFrameCaSignature {
     $report.message = ([string]$_.Exception.Message).Substring(0, [Math]::Min(1024, ([string]$_.Exception.Message).Length))
 } finally {
     if ($null -ne $store) { $store.Close() }
+    if ($null -ne $ownershipLock) { $ownershipLock.Dispose() }
 }
 Write-AtomicJson $env:BF_CA_REPORT $report
 if ($report.state -eq 'error') { if ($changed) { exit 11 }; exit 1 }

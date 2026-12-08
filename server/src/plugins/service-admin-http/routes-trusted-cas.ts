@@ -11,10 +11,10 @@ import { TrustedCasPage } from "../../web-templates/trusted-ca-pages.js";
 export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
   const notify = () => { try { getCoordinator().notifyBundleChanged(); } catch { /* next polling sync */ } };
   const redirect = () => new Response(null, { status: 303, headers: { location: "/admin/trusted-cas" } });
-  const page = async (user?: string, error?: string) => htmlPage(TrustedCasPage({ user, error,
+  const page = async (user?: string, error?: string, tenantId?: string) => htmlPage(TrustedCasPage({ user, error, tenantId,
     cas: await deps.repo.listTrustedCas(), kiosks: await deps.repo.listKiosks(),
     reports: await deps.repo.listTrustedCaReports() }));
-  app.get("/admin/trusted-cas", event => page(event.context.user?.username));
+  app.get("/admin/trusted-cas", event => page(event.context.user?.username, undefined, event.context.tenant?.id));
   app.post("/admin/trusted-cas", async event => {
     await assertBodySize(event, 32 * 1024);
     try {
@@ -39,7 +39,7 @@ export function registerTrustedCaRoutes(app: H3, deps: AdminDeps): void {
       notify();
       return redirect();
     } catch (cause) {
-      const response = await page(event.context.user?.username, cause instanceof Error ? cause.message : "Invalid certificate");
+      const response = await page(event.context.user?.username, cause instanceof Error ? cause.message : "Invalid certificate", event.context.tenant?.id);
       return new Response(response.body, { status: 422, headers: response.headers });
     }
   });

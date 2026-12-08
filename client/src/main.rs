@@ -7,7 +7,7 @@ mod network;
 mod desktop_hostnames;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod native_hostname_resolver;
-mod trusted_cas;
+pub use core::trusted_cas;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux/trusted_cas.rs"]
 mod linux_trusted_cas;

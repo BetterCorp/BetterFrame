@@ -50,7 +50,7 @@ import type { AuthApi } from "../../shared/auth.js";
 import type { SecretsApi } from "../../shared/secrets.js";
 import type { FirmwareChannel, OsUpdateRelease } from "../../shared/types.js";
 import {
-  PairInitiateBody, PairClaimBody, HeartbeatBody, EventBody,
+  PairInitiateBody, PairClaimBody, HeartbeatBody, EventBody, MachineTrustedCaBody,
   FirmwareAppliedBody, OsAppliedBody, OsStatusBody,
   IoBoxAnnounceBody, IoBoxPairClaimBody, IoBoxHeartbeatBody, IoBoxEventBody,
   validateBody,
@@ -1073,6 +1073,21 @@ export function registerKioskRoutes(
       error: String(body?.["error"] ?? "").slice(0,256) };
     event.context.obs?.log.info("web action result {request_id}", fields);
     return { ok: true };
+  });
+
+  app.post("/api/kiosk/trusted-cas", async (event) => {
+    const kiosk = await requireKiosk(event, repo, auth);
+    await assertBodySize(event, 4096);
+    const body = validateBody(MachineTrustedCaBody, await readBody(event));
+    if (body.tenant_id !== kiosk.tenant_id) {
+      throw createError({ statusCode: 403, statusMessage: "Kiosk belongs to a different tenant" });
+    }
+    const trusted_cas = trustedCaPolicy(await repo.listActiveTrustedCas());
+    if (!trusted_cas) throw createError({ statusCode: 409, statusMessage: "Tenant exceeds the active CA limit" });
+    if (body.status) await repo.reportTrustedCas(kiosk.id, body.status, kiosk.key_hash);
+    return new Response(JSON.stringify({ tenant_id: kiosk.tenant_id, trusted_cas }), {
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
   });
 
   // Heartbeat

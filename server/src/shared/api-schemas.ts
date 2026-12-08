@@ -51,14 +51,21 @@ const HeartbeatPartition = av.object(
   { unknownKeys: "strip" },
 );
 
+const TrustedCaStatusBody = av.object({
+  revision: av.string().minLength(64).maxLength(64),
+  state: av.enum_(["applied", "pending", "manual_action", "error"] as const),
+  message: av.string().maxLength(1024),
+}, { unknownKeys: "strip" });
+
+export const MachineTrustedCaBody = av.object({
+  tenant_id: av.string().minLength(1).maxLength(128),
+  status: av.optional(av.nullable(TrustedCaStatusBody)),
+}, { unknownKeys: "strip" });
+
 export const HeartbeatBody = av.object(
   {
     capabilities: av.optional(av.array(av.string().maxLength(64))),
-    trusted_ca_status: av.optional(av.nullable(av.object({
-      revision: av.string().minLength(64).maxLength(64),
-      state: av.enum_(["applied", "pending", "manual_action", "error"] as const),
-      message: av.string().maxLength(1024),
-    }, { unknownKeys: "strip" }))),
+    trusted_ca_status: av.optional(av.nullable(TrustedCaStatusBody)),
     hostname_policy_status: av.optional(av.nullable(av.object({
       revision: av.string().minLength(64).maxLength(64),
       state: av.enum_(["pending", "applied", "error"] as const),

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 use windows_sys::Win32::{
@@ -21,6 +21,7 @@ use windows_sys::Win32::{
 
 pub const SERVICE: &str = "BetterFrameUpdater";
 pub static STOP: AtomicBool = AtomicBool::new(false);
+pub static CONSOLE_CHANGE: AtomicU64 = AtomicU64::new(0);
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
@@ -135,7 +136,7 @@ pub fn read_state<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Stri
     serde_json::from_slice(&plain).map_err(|_| "invalid client state".into())
 }
 
-fn secure_root() -> Result<(), String> {
+pub fn secure_root() -> Result<(), String> {
     use windows_sys::Win32::Security::Authorization::*;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW,
@@ -203,6 +204,8 @@ unsafe extern "system" fn control(
 ) -> u32 {
     if code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN {
         STOP.store(true, Ordering::SeqCst);
+    } else if code == SERVICE_CONTROL_SESSIONCHANGE {
+        CONSOLE_CHANGE.fetch_add(1, Ordering::SeqCst);
     }
     0
 }
@@ -215,7 +218,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
     let mut status = SERVICE_STATUS {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: SERVICE_RUNNING,
-        dwControlsAccepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+        dwControlsAccepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE,
         dwWin32ExitCode: 0,
         dwServiceSpecificExitCode: 0,
         dwCheckPoint: 0,
@@ -225,11 +228,12 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         SetServiceStatus(handle, &status);
     }
     std::thread::spawn(crate::worker::run);
+    std::thread::spawn(crate::kiosk_mode::run);
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
     }
     // Do not wait for network I/O on service stop. Process exit terminates workers;
-    // partial downloads are never executable and are overwritten next attempt.
+    // partial downloads remain staged and can resume on the next attempt.
     status.dwCurrentState = SERVICE_STOPPED;
     status.dwControlsAccepted = 0;
     unsafe {

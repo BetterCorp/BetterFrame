@@ -2841,6 +2841,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const cfg = {
       ...prev,
       windows_policy: {
+        kiosk_mode: body?.["kiosk_mode"] === "1",
         controls: {
           display_power: body?.["display_power"] === "1",
           host_sleep_wake: body?.["host_sleep_wake"] === "1",

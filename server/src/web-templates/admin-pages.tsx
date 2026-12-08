@@ -2415,7 +2415,7 @@ function WindowsPolicyCard(props: { kiosk: Kiosk }) {
   const pending = k.managed_config_version > k.managed_config_applied_version;
   return (
     <div class="card" style="margin-bottom:1.5rem">
-      <h2 style="margin:0 0 1rem; font-size:1.1rem">Windows Kiosk Policy</h2>
+      <h2 style="margin:0 0 1rem; font-size:1.1rem">Windows OS management</h2>
       <div style="font-size:0.85rem; color:#666; margin-bottom:0.75rem">
         Version: {String(k.managed_config_version)}
         {" · Applied: "}{String(k.managed_config_applied_version)}
@@ -2423,7 +2423,16 @@ function WindowsPolicyCard(props: { kiosk: Kiosk }) {
         {k.managed_config_error ? <div style="color:#b00; margin-top:0.25rem">Last error: {k.managed_config_error}</div> : null}
       </div>
       <form method="post" action={`/admin/kiosks/${k.id}/windows-policy`}>
-        <h3 style="margin:0 0 0.5rem; font-size:0.95rem">Host Controls</h3>
+        <label style="display:block; margin-bottom:0.5rem">
+          <input type="checkbox" name="kiosk_mode" value="1" checked={policy.kiosk_mode === true} /> Windows kiosk mode
+        </label>
+        <p class="form-hint">
+          Keep the display awake and restart Windows if the registered console user stays locked for five minutes.
+          Set up <a href="https://learn.microsoft.com/en-us/sysinternals/downloads/autologon" rel="noopener noreferrer">Microsoft Autologon</a> on the kiosk,
+          then run <strong>Register BetterFrame kiosk session</strong> as administrator while the kiosk user is signed in.
+        </p>
+
+        <h3 style="margin:1rem 0 0.5rem; font-size:0.95rem">Host Controls</h3>
         <label style="display:block; margin-bottom:0.5rem">
           <input type="checkbox" name="display_power" value="1" checked={controls.display_power === true} /> Allow display standby/wake
         </label>

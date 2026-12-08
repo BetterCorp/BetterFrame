@@ -21,6 +21,8 @@ function Assert-Startup {
     if ($actual -cne $expected) { throw "Incorrect startup command: $actual" }
     $shortcutPath = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'BetterFrame.lnk'
     if (-not (Test-Path $shortcutPath)) { throw 'Start menu shortcut is missing' }
+    $kioskSetup = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Register BetterFrame kiosk session.lnk'
+    if (-not (Test-Path $kioskSetup)) { throw 'Windows kiosk session registration shortcut is missing' }
 }
 
 try {

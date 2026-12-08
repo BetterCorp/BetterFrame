@@ -8,7 +8,7 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
 
-const INSTALL_MUTEX: &str = "Global\\BetterFrameUpdateInstall";
+pub(crate) const INSTALL_MUTEX: &str = "Global\\BetterFrameUpdateInstall";
 #[derive(Clone, Serialize, Deserialize)]
 struct Pending {
     previous: Artifact,
@@ -33,7 +33,25 @@ struct SavedPolicy {
     policy: Policy,
     #[serde(default)]
     cancellation: Option<Vec<u8>>,
+    #[serde(default)]
+    kiosk_mode_identity: Option<String>,
 }
+
+pub(crate) fn kiosk_mode_requested() -> bool {
+    let Ok(identity) = os::read_state::<Identity>(&os::state_dir().join("state.json")) else {
+        return false;
+    };
+    let Some(policy) = read::<SavedPolicy>("policy.json") else {
+        return false;
+    };
+    !identity.demo
+        && identity.kiosk_key.as_ref().is_some_and(|key| !key.is_empty())
+        && policy.policy.server == identity.server_url
+        && policy.kiosk_mode_identity.as_ref().is_some_and(|expected| {
+            crate::kiosk_mode::identity_fingerprint(&identity) == *expected
+        })
+}
+
 #[derive(Deserialize)]
 struct Health {
     version: String,
@@ -177,6 +195,9 @@ fn tick() -> Result<u64, Failure> {
             &SavedPolicy {
                 policy: next.clone(),
                 cancellation: cancellation.clone(),
+                kiosk_mode_identity: offered.windows_kiosk_mode.then(|| {
+                    crate::kiosk_mode::identity_fingerprint(&identity)
+                }),
             },
         )?;
         policy = Some(next);
@@ -260,6 +281,9 @@ fn tick() -> Result<u64, Failure> {
             &SavedPolicy {
                 policy: next.clone(),
                 cancellation: cancellation.clone(),
+                kiosk_mode_identity: fresh.windows_kiosk_mode.then(|| {
+                    crate::kiosk_mode::identity_fingerprint(&identity)
+                }),
             },
         )?;
     }

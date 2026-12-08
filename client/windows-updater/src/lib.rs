@@ -17,6 +17,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(test, windows))]
+pub mod lock_recovery;
+
 pub const TARGET: &str = "windows-x64";
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
 // Applies to the entire response body. A typical 80 MiB MSI takes more than
@@ -52,6 +55,8 @@ pub struct Check {
     pub up_to_date: bool,
     pub update: Option<Artifact>,
     pub update_policy: Option<Policy>,
+    #[serde(default)]
+    pub windows_kiosk_mode: bool,
     pub push_request: Option<String>,
 }
 
@@ -178,6 +183,7 @@ pub fn public_check(
     // Public recovery can never grant a maintenance-window override or replace policy.
     check.push_request = None;
     check.update_policy = None;
+    check.windows_kiosk_mode = false;
     Ok(check)
 }
 

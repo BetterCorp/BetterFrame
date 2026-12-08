@@ -1,6 +1,6 @@
 import { HOSTNAME_OVERRIDES_CAPABILITY } from "../../shared/hostname-overrides.js";
 import { registerSimpleVmsIngress } from "../../shared/simple-vms-http.js";
-import { selectWindowsRelease, windowsPushRequest, windowsUpdatePolicy } from "../../shared/windows-updates.js";
+import { selectWindowsRelease, windowsKioskModeEnabled, windowsPushRequest, windowsUpdatePolicy } from "../../shared/windows-updates.js";
 import { selectPublicUpdate } from "../../shared/public-update-selection.js";
 import { effectiveFirmwareChannel } from "../../shared/kiosk-channels.js";
 import { parseKioskLogs } from "../../shared/kiosk-logs.js";
@@ -1641,6 +1641,7 @@ export function registerKioskRoutes(
       return {
         up_to_date: !upgrade,
         update_policy: policy,
+        windows_kiosk_mode: windowsKioskModeEnabled(kiosk),
         push_request: upgrade ? windowsPushRequest(kiosk.windows_update_push, release.version, policy) : null,
         ...(upgrade ? { update: {
           release_id: release.id, version: release.version, channel: release.channel,

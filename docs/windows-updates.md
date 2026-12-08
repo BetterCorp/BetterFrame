@@ -107,6 +107,38 @@ local redirect and shadow-DOM fixtures. It verifies separate blocks, path and fu
 prefixes, periodic SPA auth checks, stale action revisions, interrupted waits, block
 config refresh, disabled/re-enabled windows and fresh update health with no visible UI.
 
+## Unattended Windows kiosk mode
+
+Use this setting on a dedicated kiosk with an approved Windows device policy.
+While signed in at the kiosk, download and run Microsoft Sysinternals Autologon
+and enable automatic sign-in for the intended Windows account. Enter credentials
+only in Microsoft's local dialog. Windows stores the secret locally, where a
+Windows administrator can recover it. The Sysinternals utility is obtained
+from Microsoft. [Microsoft Autologon](https://learn.microsoft.com/en-us/sysinternals/downloads/autologon).
+
+Test a manual reboot to confirm automatic sign-in before enabling lock recovery.
+A Microsoft Entra account can fail to sign in automatically if the device has
+yet to establish network access at boot. [Windows automatic logon](https://learn.microsoft.com/en-us/troubleshoot/windows-server/user-profiles-and-logon/turn-on-automatic-logon).
+
+1. From the physical console with the kiosk user signed in, open **Register
+   BetterFrame kiosk session** from Start. Approve the Windows elevation prompt.
+2. In BetterFrame Admin, open **Kiosks**, select the kiosk, then turn on
+   **Windows kiosk mode** under **Windows OS management**.
+3. Configure the approved Windows kiosk profile to disable idle locking and
+   the screen saver if the display must remain visible indefinitely. BetterFrame
+   keeps the display and system awake while the registered console is active.
+   Screen-saver and sign-in policies are managed by Windows. [Windows inactivity policy](https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/interactive-logon-machine-inactivity-limit).
+
+The service requests a restart after five minutes of continuous lock on the
+registered physical console. Unlocking the session clears the timer. Monitor
+standby, user switch and sign-out are separate from lock recovery. BetterFrame
+defers recovery while installing or recovering an update. After a recovery
+restart, the console must stay unlocked for 15 minutes before recovery re-arms.
+
+Disable **Windows kiosk mode** to turn off BetterFrame's keep-awake request and
+lock recovery. Use **Disable** in Microsoft Autologon to disable automatic
+Windows sign-in. Rerun local registration after changing the kiosk account.
+
 ## Desktop visibility
 
 Disabling a kiosk closes its display windows while preserving enrollment, cached

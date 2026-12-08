@@ -68,7 +68,11 @@
             </Component>
             <Component Id="UpdaterService" Guid="*" Win64="yes">
               <File Id="UpdaterExe" Name="betterframe-windows-updater.exe"
-                    Source="target\updater\release\betterframe-windows-updater.exe" KeyPath="yes" />
+                    Source="target\updater\release\betterframe-windows-updater.exe" KeyPath="yes">
+                <Shortcut Id="RegisterKioskSession" Directory="ProgramMenuFolder"
+                          Name="Register BetterFrame kiosk session" Arguments="configure-kiosk"
+                          WorkingDirectory="APPLICATIONFOLDER" Advertise="yes" />
+              </File>
               <ServiceInstall Id="InstallUpdater" Name="BetterFrameUpdater"
                   DisplayName="BetterFrame Updater" Description="Installs verified BetterFrame updates and recovers failed installations."
                   Type="ownProcess" Start="auto" ErrorControl="normal"

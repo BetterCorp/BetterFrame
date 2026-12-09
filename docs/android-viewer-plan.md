@@ -67,11 +67,11 @@ Start the media prototype with Media3 ExoPlayer RTSP and hardware video decoding
 - Keep navigation within approved content origins and required identity-provider flows; handle popups and external schemes explicitly. Disable file/content access and native JavaScript bridges unless a narrowly scoped integration needs them. Clear content sessions and tokens on unpair or reassignment to another tenant.
 - Handle web renderer termination by recreating affected views with bounded retries. Several WebViews may share a renderer; recover all affected cells while native camera playback continues where resources permit. Follow Android's [WebView termination handling](https://developer.android.com/develop/ui/views/layout/webapps/handle-termination), rather than assuming one isolated browser process per cell.
 
-**Codec decision before product implementation**
+**Camera codecs**
 
-Media3's [documented RTSP formats](https://developer.android.com/media/media3/exoplayer/rtsp) list H.264 video, AAC and AC3 audio, with UDP unicast and interleaved TCP transport. Do not infer H.265 RTSP support from an Android device's HEVC decoder. H.264 camera SDP must supply the initialization data required by the player.
+The viewer accepts H.264 (AVC) and H.265 (HEVC) camera profiles over interleaved RTSP/TCP. The [Media3 RTSP implementation](https://developer.android.com/jetpack/androidx/releases/media3) handles both codecs and uses Android's platform decoders. RTSP SDP must supply the codec's initialization data, including VPS, SPS and PPS for H.265.
 
-The lean default is H.264 RTSP on qualified cameras, with TCP as the initial transport policy and UDP evaluated where needed. Before committing, sample the actual BF camera fleet, including main/substream codecs, credentials/authentication, SDP, resolution and frame rates. If H.265-only cameras are required, evaluate a constrained GStreamer Android media adapter as a separate spike, including APK size, hardware decode and long-run stability. Select one production playback engine from evidence. Do not ship two engines or add a cloud transcode service by default.
+Qualify the camera's codec profile, resolution, frame rate and concurrent streams on the target device. The layout prefers the substream for the grid and the main stream when expanded.
 
 **Performance policy**
 

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.view.inputmethod.EditorInfo
@@ -14,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -64,6 +66,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
         isFocusable = false
         isClickable = false
     }
+    private var loadingPageUrl: String? = null
     private var pageVisible = false
     private var pageFinished = false
     private var slowLoad: Runnable? = null
@@ -90,8 +93,9 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
         networkRetries = 0
     }
 
-    private fun beginLoadingFeedback(web: WebView) {
+    private fun beginLoadingFeedback(web: WebView, pageUrl: String?) {
         stopLoadingFeedback()
+        loadingPageUrl = pageUrl
         pageVisible = false
         pageFinished = false
         loading.layoutParams = LayoutParams(-1, -1)
@@ -110,8 +114,8 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                 if (!pageVisible) {
                     // A stalled document can retry. Once content is visible, leave its
                     // own cache/download UI alone rather than restarting its startup.
+                    failedPage(web, loadingPageUrl ?: url, "page did not become visible", "Web page timed out")
                     web.stopLoading()
-                    failedPage(web, web.url ?: url)
                 } else {
                     stopLoadingFeedback()
                     loading.visibility = View.GONE
@@ -239,7 +243,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                     failedNavigation?.let { failure ->
                         if (failure.finished) failedNavigation = null
                     }
-                    if (failedNavigation == null) beginLoadingFeedback(view)
+                    if (failedNavigation == null) beginLoadingFeedback(view, url)
                 }
                 override fun onPageCommitVisible(view: WebView, url: String?) {
                     if (released || browser !== view || failedNavigation != null) return
@@ -267,10 +271,35 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                     if (!documentStart && origin(url ?: "") == initialOrigin) view.evaluateJavascript(script, null)
                 }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                    if (!released && browser === view && request.isForMainFrame) failedPage(view, request.url.toString())
+                    if (released || browser !== view || !request.isForMainFrame) return
+                    val code = error.errorCode
+                    val message = when (code) {
+                        WebViewClient.ERROR_HOST_LOOKUP -> "Web hostname could not be resolved"
+                        WebViewClient.ERROR_CONNECT -> "Web server is unreachable"
+                        WebViewClient.ERROR_TIMEOUT -> "Web page timed out"
+                        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "Web HTTPS connection could not be verified"
+                        else -> "Web content unavailable"
+                    }
+                    failedPage(view, request.url.toString(), "navigation error code=$code", message)
                 }
                 override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
-                    if (!released && browser === view && request.isForMainFrame && error.statusCode >= 400) failedPage(view, request.url.toString())
+                    val code = error.statusCode
+                    if (released || browser !== view || !request.isForMainFrame || code < 400) return
+                    failedPage(view, request.url.toString(), "HTTP status=$code", "Web server returned HTTP $code")
+                }
+                override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                    val failedUrl = error.url
+                    val code = error.primaryError
+                    if (!released && browser === view) {
+                        // This callback also covers subresources. Only a failed top-level
+                        // navigation should replace the tile and schedule a retry.
+                        if (!pageVisible && failedUrl != null && failedUrl == loadingPageUrl) {
+                            failedPage(view, failedUrl, "certificate error code=$code", "Web certificate could not be verified")
+                        } else {
+                            DiagnosticLogs.record("warn", "Web resource certificate error code=$code")
+                        }
+                    }
+                    handler.cancel()
                 }
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     if (released || browser !== view) return true
@@ -306,7 +335,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
         cancelNetworkRetry()
         failedNavigation = null
         pruneHistoryOnSuccess = true
-        beginLoadingFeedback(web)
+        beginLoadingFeedback(web, if (html != null) htmlBase else url)
         try {
             web.stopLoading()
             // Retry the assigned document, never a redirect target or a page in browser history.
@@ -328,13 +357,15 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
         rendererRetry = null
     }
 
-    private fun failedPage(web: WebView, failedUrl: String) {
+    private fun failedPage(web: WebView, failedUrl: String, reason: String, message: String) {
+        if (failedNavigation?.url == failedUrl) return
+        DiagnosticLogs.record("warn", "Web content failed: $reason")
         stopLoadingFeedback()
         loading.visibility = View.VISIBLE
         loading.layoutParams = LayoutParams(-1, -1)
         failedNavigation = FailedNavigation(failedUrl)
         pruneHistoryOnSuccess = false
-        status.text = "Web content unavailable · retrying"
+        status.text = "$message · retrying"
         status.visibility = View.VISIBLE
         cancelNetworkRetry()
         networkRetries = min(networkRetries + 1, 6)

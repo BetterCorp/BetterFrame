@@ -41,22 +41,31 @@ export function registerSetupRoutes(app: H3, deps: AdminDeps): void {
       return htmlPage(SetupPage({ error: errors.join(" "), username }));
     }
 
+    // Password hashing is intentionally outside the transaction. The setup row
+    // lock below is the short, authoritative boundary that prevents concurrent
+    // unauthenticated requests from both creating administrators.
     const hash = await deps.auth.hashPassword(password);
-    await deps.repo.createUser({ username, password_hash: hash, role: "admin" });
+    let initialized = false;
+    await deps.repo.transact(async () => {
+      await deps.repo.lockSetupStateForInitialization();
+      if (await deps.repo.isSetupComplete()) return;
 
-    const clusterKey = deps.secrets.generateClusterKey();
-    const encryptedCluster = deps.secrets.encryptString(clusterKey, CLUSTER_SECRET_CONTEXT);
-    await deps.repo.setSetupExtra("cluster_key_encrypted", encryptedCluster);
-    await deps.repo.markClusterKeyProvisioned();
+      await deps.repo.createUser({ username, password_hash: hash, role: "admin" });
 
-    // Setup only creates admin user + cluster key.
-    // Displays are created when kiosks are paired (kiosk reports HDMI ports).
-    // Layouts are created by admin after pairing.
-    await deps.repo.markSetupComplete();
+      const clusterKey = deps.secrets.generateClusterKey();
+      const encryptedCluster = deps.secrets.encryptString(clusterKey, CLUSTER_SECRET_CONTEXT);
+      await deps.repo.setSetupExtra("cluster_key_encrypted", encryptedCluster);
+      await deps.repo.markClusterKeyProvisioned();
+
+      // Setup only creates admin user + cluster key. Displays are created when
+      // kiosks are paired and report their HDMI ports.
+      await deps.repo.markSetupComplete();
+      initialized = true;
+    });
 
     return new Response(null, {
       status: 302,
-      headers: { location: "/auth/login?welcome=1" },
+      headers: { location: initialized ? "/auth/login?welcome=1" : "/admin/" },
     });
   });
 }

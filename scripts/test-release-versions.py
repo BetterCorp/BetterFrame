@@ -123,9 +123,15 @@ class FirmwareImportTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/build.yml").read_text()
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow[workflow.index("jobs:"):], re.M | re.S))
         self.assertNotIn("/api/admin/firmware/import", jobs["binary"])
-        self.assertIn("actions/upload-artifact@v7", jobs["binary"])
+        self.assertRegex(
+            jobs["binary"],
+            r"actions/upload-artifact@[0-9a-f]{40} # v7",
+        )
         self.assertIn("/api/admin/firmware/import", jobs["firmware-import"])
-        self.assertIn("actions/download-artifact@v8", jobs["firmware-import"])
+        self.assertRegex(
+            jobs["firmware-import"],
+            r"actions/download-artifact@[0-9a-f]{40} # v8",
+        )
         for job in ("image", "x86-image", "firmware-import"):
             self.assertEqual(re.search(r"^    needs: (.+)$", jobs[job], re.M).group(1), "binary")
 

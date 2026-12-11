@@ -474,6 +474,16 @@ export class Repository {
     return false;
   }
 
+  /**
+   * Serialize first-run setup inside the current transaction. Setup is exposed
+   * before authentication exists, so two concurrent requests must not both
+   * create administrator accounts after observing an incomplete installation.
+   */
+  async lockSetupStateForInitialization(): Promise<void> {
+    await this.getSetupState();
+    await this._exec("LOCK TABLE setup_state IN EXCLUSIVE MODE");
+  }
+
   async markSetupComplete(): Promise<void> {
     await this._run(
       `UPDATE setup_state

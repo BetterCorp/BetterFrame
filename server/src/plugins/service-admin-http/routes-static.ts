@@ -4,9 +4,10 @@
  * In production the Angie proxy serves these directly;
  * this handler is for dev mode only.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { join, extname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import { type H3, getRouterParam, createError } from "h3";
+import { resolveStaticFile } from "../../shared/static-files.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -27,12 +28,8 @@ export function registerStaticRoutes(app: H3, pluginCwd: string): void {
     const reqPath = getRouterParam(event, "path");
     if (!reqPath) throw createError({ statusCode: 404 });
 
-    const resolved = resolve(STATIC_DIR, reqPath);
-    if (!resolved.startsWith(STATIC_DIR)) {
-      throw createError({ statusCode: 403 });
-    }
-
-    if (!existsSync(resolved)) {
+    const resolved = resolveStaticFile(STATIC_DIR, reqPath);
+    if (!resolved) {
       throw createError({ statusCode: 404 });
     }
 

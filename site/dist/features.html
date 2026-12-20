@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070d17">
+  <title>Features — BetterFrame</title>
+  <meta name="description" content="Explore multi-camera layouts, signage, automation, SimpleVMS and local playback on BetterFrame displays.">
+  <link rel="icon" href="assets/mark.svg?v=2">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body class="features">
+  <a class="skip" href="#main">Skip to content</a>
+  <header></header>
+  <main id="main">
+    <section class="wrap intro">
+      <p class="eyebrow">Features</p>
+      <h1>Control what’s <span>on screen.</span></h1>
+      <p class="lead">Build a layout once. Assign it to one display or reuse it across your fleet.</p>
+    </section>
+    <section class="wrap split section rule">
+      <div class="preview" data-wall="mixed"></div>
+      <div>
+        <p class="eyebrow">Custom layouts</p>
+        <h2>Put the numbers next to the action.</h2>
+        <p>Combine cameras, web pages, HTML, and signage in a single layout. Give the main feed more room, then use smaller panels for supporting views or a dashboard.</p>
+        <a href="demo.html?layout=mixed" class="btn primary">Try a mixed layout</a>
+      </div>
+    </section>
+    <section class="band">
+      <div class="wrap section">
+        <p class="eyebrow">Operations</p>
+        <h2>From the camera to the wall.</h2>
+        <div class="columns">
+          <article><i data-icon="camera"></i><h3>Direct playback</h3><p>Native clients pull streams directly from cameras or recorders. On Linux, use ONVIF and pan, tilt, and zoom controls with compatible cameras.</p></article>
+          <article><i data-icon="screen"></i><h3>Local continuity</h3><p>Linux displays cache assigned layouts so they can keep running if the server goes offline. Streams and web content still need a working connection to their sources.</p></article>
+          <article><i data-icon="layers"></i><h3>Fleet management</h3><p>Approve pairing codes, assign default layouts, and check device heartbeats in the admin interface. Roll out signed app updates or pin a version.</p></article>
+        </div>
+      </div>
+    </section>
+    <section class="wrap split section">
+      <div><p class="eyebrow">Integrations</p><h2>Connect what you already use.</h2>
+        <a class="btn ghost" href="start.html">Read the setup guide</a></div>
+      <div class="list">
+        <article><h3>SimpleVMS</h3><p>Pair a recorder to sync its cameras and generate layouts from existing camera groups.</p></article>
+        <article><h3>Node-RED</h3><p>Use events from your cameras and displays to trigger layout changes through automation flows.</p></article>
+        <article><h3>Local controls</h3><p>Switch assigned layouts or call camera presets from a controller on the same network as a Linux kiosk.</p></article>
+      </div>
+    </section>
+  </main>
+  <footer></footer>
+</body>
+</html>

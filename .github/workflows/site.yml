@@ -1,0 +1,65 @@
+name: BetterFrame website on Easy1
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'site/**'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: betterframe-site-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: site
+          persist-credentials: false
+      - name: Test the site image
+        run: |
+          set -euo pipefail
+          node --check site/dist/site.js
+          docker build --tag betterframe-site:ci site
+          container=$(docker run --detach --publish 127.0.0.1:8080:8080 betterframe-site:ci)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          python3 site/check_release.py http://127.0.0.1:8080
+      - name: Check current master before triggering the branch build
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/master
+          path: current
+          sparse-checkout: site
+          persist-credentials: false
+      - name: Skip superseded site revisions
+        id: revision
+        run: |
+          set -euo pipefail
+          for path in site .github/workflows/site.yml; do
+            if [[ "$(git rev-parse "HEAD:$path")" != "$(git -C current rev-parse "HEAD:$path")" ]]; then
+              echo "A newer website revision is queued."
+              exit 0
+            fi
+          done
+          echo "current=true" >> "$GITHUB_OUTPUT"
+      - name: Deploy only the website service
+        if: steps.revision.outputs.current == 'true'
+        env:
+          DEPLOY_URL: ${{ secrets.BETTERFRAME_SITE_EASY1_DEPLOY_URL }}
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_URL" =~ ^https://easy1\.eu2\.betterweb\.co\.za/api/deploy/[a-zA-Z0-9_-]+$ ]] || exit 1
+          code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 180 --request POST "$DEPLOY_URL")
+          [[ "$code" == 2?? ]] || { echo "Easy1 returned HTTP $code"; exit 1; }
+      - name: Verify the production site over HTTPS
+        if: steps.revision.outputs.current == 'true'
+        run: python3 site/check_release.py

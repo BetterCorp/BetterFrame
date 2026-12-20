@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070d17">
+  <title>Get started — BetterFrame</title>
+  <meta name="description" content="Plan a BetterFrame installation, choose display hardware, and pair your first camera wall.">
+  <link rel="icon" href="assets/mark.svg?v=2">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body class="start">
+  <a class="skip" href="#main">Skip to content</a>
+  <header></header>
+  <main id="main">
+    <section class="wrap intro">
+      <p class="eyebrow">Getting started</p>
+      <h1>Your first <span>display.</span></h1>
+      <p class="lead">Start with a management server, one display device, and a camera or web page you can reach from that device.</p>
+    </section>
+    <div class="wrap guide rule">
+      <nav aria-label="Setup steps">
+        <a href="#server">Install the server</a>
+        <a href="#client">Choose a client</a>
+        <a href="#pair">Pair your screen</a>
+        <a href="#help">Common questions</a>
+      </nav>
+      <div>
+        <section id="server">
+          <h2>Install the server</h2>
+          <p>Use a host with Git, Docker Engine, the Compose plugin, and persistent storage. For several screens, keep the server separate from your display devices.</p>
+          <pre><code>git clone https://github.com/BetterCorp/BetterFrame.git
+cd BetterFrame
+cp .env.example .env</code></pre>
+          <p>Set a unique database password and a separate Node-RED manager secret of at least 32 characters in <code>.env</code>. Review the port, time zone, and public verification key in the <a href="https://github.com/BetterCorp/BetterFrame#install-the-server">server instructions</a> before starting the stack.</p>
+          <pre><code>docker compose up -d --build
+docker compose ps</code></pre>
+          <p>Open <code>/setup</code> on your server to create the first administrator, then sign in at <code>/admin</code>.</p>
+        </section>
+        <section id="client">
+          <h2>Choose a client</h2>
+          <p>Use a Linux PC or Raspberry Pi 5 for a dedicated wall. The number of streams depends on resolution, codecs, and hardware decoding capacity.</p>
+          <details open><summary>Linux desktop or kiosk</summary><p>On Ubuntu 24.04+, Debian 13+, or a compatible Fedora system, run <code>sudo ./setup.sh</code> from the BetterFrame checkout on the display device. Choose desktop mode for a user session or dedicated mode for a fullscreen kiosk that replaces graphical login.</p><a href="https://github.com/BetterCorp/BetterFrame#install-the-linux-app">Linux installation guide</a></details>
+          <details><summary>Managed Linux appliance</summary><p>Download the PC x86_64 or Raspberry Pi 5 image, decompress it, and write it to the intended boot drive. This erases the drive. The managed image includes signed A/B operating system updates.</p><a href="https://github.com/BetterCorp/BetterFrame/releases">Browse release images</a></details>
+          <details><summary>Windows <small>Experimental</small></summary><p>Install the x86_64 MSI from a Windows release. Test playback and restarts on your hardware before considering unattended operation.</p><a href="https://github.com/BetterCorp/BetterFrame#windows">Windows client notes</a></details>
+          <details><summary>Android and Android TV <small>Experimental</small></summary><p>Install the signed APK and approve the pairing code. This viewer supports assigned layouts with a smaller control set than the Linux client.</p><a href="https://github.com/BetterCorp/BetterFrame/tree/master/client/android">Android viewer guide</a></details>
+        </section>
+        <section id="pair">
+          <h2>Pair your screen</h2>
+          <ol>
+            <li>Point the app at your server using the <a href="https://github.com/BetterCorp/BetterFrame#point-the-app-at-your-server">client configuration guide</a> and start it.</li>
+            <li>Approve the on-screen pairing code in the server’s pairing interface and configure the kiosk and display.</li>
+            <li>Add a camera stream or web page. Build a layout, assign it to the display, and set it as the default.</li>
+            <li>Check the kiosk heartbeat and confirm the screen renders correctly before adding more devices.</li>
+          </ol>
+          <a class="btn primary" href="demo.html">Try the layout demo</a>
+        </section>
+        <section id="help">
+          <h2>Common questions</h2>
+          <details><summary>Does video go through the server?</summary><p>Native clients get the streams directly from cameras or recorders. Make sure each display can reach its sources over the network.</p></details>
+          <details><summary>What happens during a server outage?</summary><p>A previously paired Linux display can use its cached configuration. A camera or web page that also loses connectivity will still be unavailable.</p></details>
+          <details><summary>How can I automate layout changes?</summary><p>Use the included Node-RED nodes to respond to events and switch layouts. Linux kiosks can also take local commands for assigned layouts.</p><a href="https://github.com/BetterCorp/BetterFrame/tree/master/nodered">Node-RED guide</a></details>
+        </section>
+      </div>
+    </div>
+  </main>
+  <footer></footer>
+</body>
+</html>

@@ -110,6 +110,22 @@ substitute for signed metadata from that import.
 
 ## Implemented Contract
 
+For first enrollment, connect to the device's USB serial console and read its
+serial number and provisioning secret while it is unpaired. Register both in
+the BetterFrame admin ioBOX Serials page. The server binds the secret to that
+serial before accepting announce or claim requests. Keep the console private;
+the secret is printed only while the device is unpaired. Previously registered
+unpaired serials without a bound secret must be registered again with the
+physical device's secret before they can pair. Paired legacy devices retain
+their existing keys; replacement requires an operator reset.
+
+An administrator can correct a mistyped secret by registering the same serial
+again before the device is paired.
+
+Upgrade all server instances together: an older instance still accepts
+unapproved first-enrollment claims, and rolling back to that version restores
+the old enrollment behavior.
+
 - AP provisioning portal at `http://192.168.4.1/`.
 - Serial/model hint announce to `/api/iobox/announce`.
 - Pair claim to `/api/iobox/pair/claim` and durable-storage acknowledgment to `/api/iobox/pair/ack`.

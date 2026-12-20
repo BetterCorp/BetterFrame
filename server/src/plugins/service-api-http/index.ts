@@ -480,7 +480,6 @@ function registerPairingRoutes(
       capabilities: body.capabilities,
       managedImage: body.managed_image,
       codeTtlSeconds: codeTtl,
-      secureClaim: body.secure_claim,
     });
 
     return { allowDemo: await demoAvailable(repo, demoEnabled, demoTenantSlug), code: result.code, expires_at: result.expiresAt, expires_in_seconds: result.expiresInSeconds, poll_after_ms: PAIR_POLL_AFTER_MS, polling_secret: result.pollingSecret };

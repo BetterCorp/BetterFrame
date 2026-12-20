@@ -17,6 +17,11 @@ The Linux release is built from this directory and renamed
 `betterframe-kiosk` for the existing systemd/image contract. The Windows MSI
 installs the same package as `betterframe-windows-client.exe`.
 
+Pairing now requires a server-issued polling secret in addition to the displayed
+code. Upgrade older clients before enrollment and request a new pairing session;
+code-only sessions created before the server upgrade cannot safely deliver a
+device key. Already paired devices keep their existing keys.
+
 ```bash
 cargo test --manifest-path core/Cargo.toml
 cargo build --release

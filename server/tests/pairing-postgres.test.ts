@@ -5,7 +5,7 @@ import { PgAdapter } from "../src/shared/db/pg-adapter.js";
 import { initDb, createTenantSchema } from "../src/shared/db/init.js";
 import { Repository } from "../src/shared/db/repository.js";
 import { initiatePairing, confirmPairing, claimPairing, acknowledgePairing } from "../src/shared/pairing.js";
-import { claimIoBox, acknowledgeIoBox } from "../src/shared/iobox-pairing.js";
+import { bindIoBoxProvisioning, registerIoBoxProvisioning, claimIoBox, acknowledgeIoBox } from "../src/shared/iobox-pairing.js";
 import { tenantSchemaName, legacyTenantSchemaName, storedPostgresIdentifier } from "../src/shared/db/tenant-schema.js";
 
 const url = process.env["BF_TEST_PG_URL"];
@@ -47,7 +47,7 @@ test("PostgreSQL migrations, tenant transactions and concurrent credential deliv
     }));
     assert.equal(await repo.getTenantBySlug("rollback-tenant"), null);
     assert.equal(await repo.adapter.get("SELECT 1 FROM pg_namespace WHERE nspname = ?", [tenantSchemaName("rollback-tenant")]), undefined);
-    const start = await initiatePairing(repo, { proposedName: "Lobby", hardwareModel: null, capabilities: [], codeTtlSeconds: 600, secureClaim: true });
+    const start = await initiatePairing(repo, { proposedName: "Lobby", hardwareModel: null, capabilities: [], codeTtlSeconds: 600 });
     const input = { code: start.code, tenant: { id: tenant.id, slug: tenant.slug, schemaName: tenant.schema_name } };
     const confirm = (r: Repository) => r.adapter.withSearchPath(tenant.schema_name, () => confirmPairing(r, auth as never, secrets as never, input));
     const results = await Promise.all([confirm(repo), confirm(second.repo)]);
@@ -120,6 +120,10 @@ test("PostgreSQL migrations, tenant transactions and concurrent credential deliv
     const secret = randomBytes(32).toString("hex");
     const claimInput = { serial, provisioning_secret: secret };
     const ioTenant = { id: tenant.id, slug: tenant.slug, schema_name: tenant.schema_name };
+    await assert.rejects(bindIoBoxProvisioning(repo, serial, secret));
+    await assert.rejects(claimIoBox(repo, auth as never, secrets as never, claimInput, ioTenant));
+    await registerIoBoxProvisioning(repo, serial, secret);
+    await assert.rejects(bindIoBoxProvisioning(repo, serial, "f".repeat(64)));
     const ioResults = await Promise.all([claimIoBox(repo, auth as never, secrets as never, claimInput, ioTenant), claimIoBox(second.repo, auth as never, secrets as never, claimInput, ioTenant)]);
     assert.deepEqual(ioResults[0], ioResults[1]);
     await assert.rejects(claimIoBox(repo, auth as never, secrets as never, { serial }, ioTenant));

@@ -31,6 +31,7 @@ export const pairInitiateRequest = av.object(
     // True iff the kiosk runs our pre-built Pi OS image and ships the
     // betterframe-apply-config helper. Gates the admin Managed Config UI.
     managed_image: av.optional(av.bool()),
+    // Accepted for older clients; the server always requires a polling secret.
     secure_claim: av.optional(av.bool()),
   },
   { unknownKeys: "reject" },
@@ -47,7 +48,7 @@ export const pairInitiateResponse = av.object(
     allowDemo: av.optional(av.bool()),
     expires_in_seconds: av.optional(av.int().min(0)),
     poll_after_ms: av.optional(av.int().min(0)),
-    polling_secret: av.optional(av.string().minLength(32)),
+    polling_secret: av.string().minLength(32),
   },
   { unknownKeys: "reject" },
 );
@@ -60,7 +61,7 @@ export const pairInitiateResponse = av.object(
 export const pairClaimRequest = av.object(
   {
     code: av.string().pattern("^[A-HJ-NP-Z2-9]{8}$"),
-    polling_secret: av.optional(av.string().minLength(32)),
+    polling_secret: av.string().minLength(32),
   },
   { unknownKeys: "reject" },
 );

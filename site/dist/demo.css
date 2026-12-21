@@ -1,0 +1,102 @@
+.demo { padding-block: clamp(1.7rem,4vh,3rem) 4rem; max-width: min(1420px, max(1000px, 123svh)) }
+.demo-toolbar, .demo-caption, .explanation { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
+.demo h1 { font-size: clamp(2rem, 3.2vw, 3.4rem) }
+.switcher { display: flex; background: #101b2d; border-radius: 11px; padding: 4px; gap: 4px }
+.switcher button { display: flex; align-items: center; justify-content: center; font-size: .94rem; padding: .8rem 1rem; gap: .55rem; border-radius: 8px; color: var(--copy); font-weight: 550 }
+.switcher svg { width: 18px; height: 18px }
+.switcher button:hover { color: white; background: #263d5e }
+.switcher button[aria-pressed=true] { background: #1c62dd; color: white }
+.demo-caption { margin: 1rem 0 .65rem }
+.demo-caption p:not(.note), #motion { font-size: .91rem; line-height: 1.5 }
+.demo-caption strong { display: inline-block; margin-right: .55rem; color: #85baff }
+#motion { flex: none; padding-block: .6rem; color: #d5e5fb; text-decoration: underline; text-underline-offset: .27rem }
+#motion:hover { color: white }
+.explanation { align-items: baseline; justify-content: start; margin-top: 1.3rem }
+.explanation h2 { font-size: 1.15rem; flex: none; letter-spacing: -.025em }
+#description { margin: 0; font-size: 1rem; line-height: 1.5 }
+
+.display {
+  display: grid; gap: 3px; aspect-ratio: 16/9; overflow: hidden;
+  border-radius: 10px; background: #010409; box-shadow: 0 0 0 1px #ffffff38;
+  grid-template: repeat(2, 1fr) / repeat(2, 1fr);
+}
+.display[data-preset=focus], .display[data-preset=dispatch] {
+  grid-template: repeat(4, 1fr) / repeat(4, 1fr);
+}
+.display[data-preset=focus] > :first-child { grid-area: 1 / 1 / 5 / 4 }
+.display[data-preset=dispatch] > :first-child { grid-area: 1 / 1 / 4 / 4 }
+.display > div { container-type: size; position: relative; overflow: hidden; min-width: 0; min-height: 0; background: #0c192b }
+.display img, .display video, .web iframe, .poster {
+  position: absolute; inset: 0; border: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none;
+}
+.camera img { object-position: 63% center }
+.camera video { object-position: 25% center }
+.camera span, .camera small {
+  position: absolute; z-index: 1; background: #010713bf; padding: .34em .5em; border-radius: .24em;
+  font: 550 clamp(.75rem, 3cqw, 1rem)/1.2 'Liberation Mono', monospace;
+}
+.camera span { top: 5%; left: 3% }
+.camera span i { display: inline; font-style: normal }
+.camera small { top: 5%; right: 3%; font-size: clamp(.75rem, 2.5cqw, .88rem) }
+.web iframe { visibility: hidden }
+.web iframe.loaded { visibility: visible }
+.schedule:not([hidden]), .conditions, .poster, .metrics { display: flex; flex-direction: column; justify-content: center; height: 100% }
+.schedule:not([hidden]) { color: #103955; background: #e6f4f9; padding: 6%; font-size: 6cqw; gap: 3cqw }
+.conditions { background: linear-gradient(125deg,#2254a9,#13285a); align-items: center; gap: 2cqw; font-size: 5.2cqw; font-weight: 550 }
+.conditions strong { display: flex; align-items: center; gap: 3cqw; letter-spacing: -.06em; font-size: 16cqw }
+.conditions svg { width: 16cqw; height: 16cqw }
+.poster { background: linear-gradient(90deg, #061423fa, #061423d1 42%,#04132612); padding: 6%; align-items: start; justify-content: space-between }
+.poster span { color: #fff; background: #175cd7; padding: .4em .65em; border-radius: .25em; font-weight: 650; font-size: 3.1cqw }
+.poster b { font-size: 7.4cqw; max-width: 77%; text-wrap: balance; letter-spacing: -.045em; line-height: 1.03; font-weight: 670 }
+.poster small { font-size: 3.25cqw; text-shadow: 0 1px 5px #000 }
+.sequence { display: flex; gap: 1.4cqw }
+.sequence i { background: #ffffff60; width: 5.5cqw; height: max(2px, .7cqw) }
+.sequence .selected { background: white }
+.metrics { padding: 5%; justify-content: space-between; background: #101f36; font-variant-numeric: tabular-nums }
+.board-title, .totals, .hours { display: flex; justify-content: space-between; align-items: center }
+.board-title { font-size: 4.2cqw; font-weight: 600; letter-spacing: -.03em }
+.board-title span { font-size: 2.7cqw; font-weight: 500; color: #75eed5; background: #0f393f; padding: .4em .64em; border-radius: 5px }
+.totals small, .hours, .totals em { color: #b7c9e2; font-style: normal; font-size: 2.8cqw }
+.totals b { display: block; font-size: 6.3cqw; line-height: 1.2; letter-spacing: -.04em }
+.chart { width: 100%; height: 33% }
+.hours { font-size: 2.5cqw }
+@container (max-width: 360px) {
+  .camera span { font-size: .75rem }
+  .poster span, .poster small { font-size: max(.75rem, 3.4cqw) }
+  .poster b { max-width: 92% }
+  .conditions { font-size: max(.75rem, 5cqw) }
+  .hours { font-size: max(.75rem, 3cqw) }
+  .totals small, .totals em, .board-title span { font-size: max(.75rem, 3.5cqw) }
+  .board-title { font-size: 5.2cqw }
+}
+@container (max-width: 255px) {
+  .camera span { max-width: 94%; font-size: .75rem }
+  .camera small { top: auto; right: 3%; bottom: 4% }
+  .camera span i { display: none }
+  .conditions { font-size: max(.75rem, 6cqw) }
+  .poster b { max-width: 100% }
+  .poster small { display: none }
+  .poster b { font-size: 8.5cqw }
+}
+@media (max-width: 925px) {
+  .demo-toolbar { align-items: start; flex-direction: column }
+  .switcher { width: 100% }
+  .switcher button { flex: 1 }
+}
+@media (max-width: 740px) {
+  .demo { padding-top: 1.4rem }
+  .switcher { display: grid; grid-template-columns: repeat(2, 1fr) }
+  .switcher button { padding: .7rem .25rem; font-size: .9rem }
+  .switcher svg { width: 16px; height: 16px }
+  .demo-caption p:not(.note), #motion { font-size: .875rem }
+  .demo-caption strong { display: block }
+  .explanation { flex-direction: column; gap: .5rem }
+  .display { aspect-ratio: auto; grid-auto-rows: auto }
+  .display[data-preset=mixed] { grid-template: auto / 1fr }
+  .display[data-preset=grid], .display[data-preset=focus], .display[data-preset=dispatch] { grid-template: auto / 1fr 1fr }
+  .display[data-preset=focus] > :first-child, .display[data-preset=dispatch] > :first-child { grid-area: auto / 1 / auto / -1 }
+  .display[data-preset=dispatch] .signage { grid-column: 1 / -1 }
+  .display > div { width: 100%; aspect-ratio: 16/9 }
+  .display[data-preset=grid] > div, .display[data-preset=focus] > div:not(:first-child),
+  .display[data-preset=dispatch] > div:not(:first-child,.signage) { aspect-ratio: 1.28 }
+}

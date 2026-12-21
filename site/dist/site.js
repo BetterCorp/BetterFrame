@@ -5,8 +5,8 @@ const icons = {
   next: '<path d="m9 6 6 6-6 6"/>',
   play: '<path fill="currentColor" d="M6 4a1 1 0 0 1 1.5-.85l13 8a1 1 0 0 1 0 1.7l-13 8A1 1 0 0 1 6 20z"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
-  focus: '<rect x="2" y="4" width="12" height="16" rx="1"/><path d="M17 4h5v16h-5m0-8h5"/>',
-  mixed: '<rect x="2" y="4" width="20" height="16" rx="1"/><path d="M12 4v16M5 9h4m-4 4h4m3-1h10"/>',
+  focus: '<rect x="2" y="4" width="12" height="16" rx="1"/><path d="M17 4h5v16h-5m0-4h5m-5-4h5m-5-4h5"/>',
+  mixed: '<rect x="2" y="4" width="20" height="16" rx="1"/><path d="M17 4v16M2 16h20M7 16v4m5-4v4m5-12h5m-5 4h5"/>',
   screen: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   camera: '<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-4v12l-6-4"/>',
   layers: '<path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>',
@@ -85,7 +85,6 @@ if (strip) {
       thumb.setAttribute('aria-pressed', String(i === current))
       scenes[i].classList.toggle('current', i === current)
     })
-    document.querySelector('.pitch .ghost').href = 'demo.html?layout=focus&camera=' + current
   }
   thumbs.forEach((button, i) => { button.onclick = () => show(i) })
   document.querySelectorAll('[data-move]').forEach(button => {
@@ -104,66 +103,15 @@ const dispatch = `<div class="dispatch">
   <div>Bay 01 <em>Loading</em></div><div>Bay 02 <em>Ready</em></div>
   <div>Bay 03 <em>In transit</em></div><div>Bay 04 <em>Ready</em></div>
 </div>`
-function renderWall(container, layout, camera, interactive) {
-  container.dataset.wall = layout
-  const order = [camera, ...feeds.map((_,i) => i).filter(i => i !== camera)]
-  const ids = {grid:[0,1,2,3], focus:order, mixed:[1,3], single:[camera]}[layout]
-  const tag = interactive ? 'button' : 'div'
+// Static examples elsewhere on the site. The wall demo owns its playback.
+document.querySelectorAll('.preview').forEach(container => {
+  const layout = container.dataset.wall
+  const ids = {grid:[0,1,2,3], focus:[2,0,1,3], mixed:[1,3]}[layout]
   container.innerHTML = (layout === 'mixed' ? dispatch : '') + ids.map(i => {
     const [image, name] = feeds[i]
-    const action = layout === 'single' ? 'Return to layout' : (layout === 'focus' && camera !== i ? 'Focus on ' : 'Enlarge ') + name
-    return `<${tag} class="feed" data-feed="${i}" ${interactive ? 'aria-label="'+action+'"' : ''}>
+    return `<div class="feed">
       <img src="assets/${image}.webp" alt="">
       <span><small>CAM 0${i+1} / </small>${name}</span>
-      ${layout === 'single' ? '<b>Return to layout</b>' : ''}
-    </${tag}>`
+    </div>`
   }).join('')
-}
-document.querySelectorAll('.preview').forEach(el => renderWall(el, el.dataset.wall, 2, false))
-
-const wall = document.querySelector('.wall')
-if (wall) {
-  const params = new URLSearchParams(location.search)
-  const buttons = document.querySelectorAll('[data-layout]')
-  let layout = ['focus','mixed'].includes(params.get('layout')) ? params.get('layout') : 'grid'
-  let camera = /^[0-3]$/.test(params.get('camera')) ? Number(params.get('camera')) : 2
-  let enlarged = null
-  const hints = {
-    grid:'Select any camera to enlarge it.',
-    focus:'Select a side camera to bring it into focus, or enlarge the main view.',
-    mixed:'Select a camera beside the dispatch board to enlarge it.',
-    single:'Select the camera again or press Escape to return.'
-  }
-  function update(focusId) {
-    const mode = enlarged === null ? layout : 'single'
-    renderWall(wall, mode, enlarged ?? camera, true)
-    buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.layout === layout && enlarged === null)))
-    document.querySelector('.hint').textContent = hints[mode]
-    if (focusId !== undefined) wall.querySelector('[data-feed="'+focusId+'"]').focus({preventScroll:true})
-  }
-  function restore() {
-    const previous = enlarged
-    enlarged = null
-    update(previous)
-  }
-  buttons.forEach(button => {
-    button.onclick = () => {
-      layout = button.dataset.layout
-      enlarged = null
-      update()
-    }
-  })
-  wall.onclick = event => {
-    const feed = event.target.closest('button')
-    if (!feed) return
-    if (enlarged !== null) return restore()
-    const id = Number(feed.dataset.feed)
-    if (layout === 'focus' && camera !== id) camera = id
-    else enlarged = id
-    update(id)
-  }
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && enlarged !== null && !event.defaultPrevented) restore()
-  })
-  update()
-}
+})

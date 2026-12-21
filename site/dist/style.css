@@ -28,11 +28,11 @@ i, svg, img { display: block }
 .wrap { width: min(87.5%, 1490px); margin-inline: auto }
 header { border-bottom: 1px solid var(--line); position: relative; z-index: 5 }
 .home header { position: absolute; inset: 0 0 auto; background: linear-gradient(#03091366,transparent) }
-.topbar, .brand, .top-actions, .github, .btn, header nav, footer nav, .footer-inner, .actions, .controls, .filmstrip, .thumbnails, .demo-toolbar, .switcher, .switcher button {
+.topbar, .brand, .top-actions, .github, .btn, header nav, footer nav, .footer-inner, .actions, .controls, .filmstrip, .thumbnails {
   display: flex;
   align-items: center;
 }
-.topbar, .footer-inner, .filmstrip, .demo-toolbar { justify-content: space-between }
+.topbar, .footer-inner, .filmstrip { justify-content: space-between }
 .topbar { height: var(--header) }
 .brand { width: 202px; margin-left: -5px; overflow: hidden }
 .brand img { width: 240px; height: auto; flex: none }
@@ -139,9 +139,6 @@ body:has(.intro) { background: radial-gradient(ellipse 52% 32rem at 65% 0%, #125
 .feed small { font-size: 1em; color: inherit }
 .preview[data-wall=focus] .feed:not(:first-child) small { display: none }
 .preview .feed span { left: .5rem; bottom: .5rem; max-width: calc(100% - 1rem) }
-@media (min-width: 861px) {
-  .wall { max-height: max(440px, 100svh - var(--header) - 235px); width: 100% }
-}
 .columns { margin-top: 4rem; display: grid; grid-template-columns: repeat(3, 1fr); gap: 5% }
 .columns svg { width: 2.1rem; height: 2.1rem; color: #649fff; margin-bottom: 1.5rem }
 article h3 + p { margin-top: .8rem; font-size: 1rem }
@@ -168,14 +165,6 @@ code { background: #132339; padding: .16em .28em; border-radius: .2em; font-size
 pre { background: #0f1b2c; padding: 1.35rem; line-height: 1.8; border: 1px solid var(--line); overflow: auto; border-radius: 10px }
 pre code { background: none; padding: 0 }
 
-.demo { padding-block: 3rem 5rem }
-.demo-toolbar { margin-bottom: 1.6rem; gap: 1.2rem; flex-wrap: wrap }
-.demo h1 { font-size: clamp(2rem, 3.2vw, 3.6rem) }
-.switcher { background: #101b2d; border-radius: 11px; padding: 4px; gap: 4px }
-.switcher button { font-size: .93rem; padding: .75rem 1.2rem; gap: .55rem; border-radius: 8px; color: var(--copy) }
-.switcher svg { width: 18px; height: 18px }
-.switcher button:hover { color: white; background: #263d5e }
-.switcher button[aria-pressed=true] { background: var(--blue); color: white }
 [data-wall] {
   container-type: inline-size; display: grid; gap: 4px; background: black;
   aspect-ratio: 16/9; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px #ffffff26;
@@ -184,26 +173,14 @@ pre code { background: none; padding: 0 }
 .preview { border: 7px solid #182130; box-shadow: 0 20px 70px #0006, 0 0 0 1px #ffffff42 }
 [data-wall=focus] { grid-template: repeat(3,minmax(0,1fr)) / minmax(0, 2.5fr) minmax(0,1fr) }
 [data-wall=focus] .feed:first-child { grid-row: 1 / -1 }
-[data-wall=single] { grid-template: 1fr / 1fr }
 .feed { position: relative; min-height: 0; overflow: hidden }
 .feed img { width: 100%; height: 100%; object-fit: cover }
-.feed span, .feed b { position: absolute; bottom: 1em; left: 1em; font-size: clamp(.75rem,1.2cqw,1rem); background: #000a; border-radius: .35em }
-.feed b { left: auto; right: 1em; padding: .35em .6em; font-weight: 540 }
-button.feed:hover img { filter: brightness(1.13) }
-button.feed:focus-visible { outline-offset: -5px }
+.feed span { position: absolute; bottom: 1em; left: 1em; font-size: clamp(.75rem,1.2cqw,1rem); background: #000a; border-radius: .35em }
 .dispatch { padding: 4cqw; grid-row: 1 / -1; background: #10233d; display: flex; flex-direction: column; justify-content: center; font-size: 2.2cqw }
 .dispatch b { font-size: 3.6cqw; letter-spacing: -.035em }
 .dispatch span { margin: 1cqw 0 3cqw; color: #9ab2cf }
 .dispatch div { display: flex; justify-content: space-between; border-top: 1px solid #ffffff28; padding: 2.2cqw 0 }
-@media (min-width: 861px) {
-  .wall .dispatch { padding: min(3cqw, 2rem); font-size: min(2.2cqw, 1.35rem) }
-  .wall .dispatch b { font-size: min(3.6cqw, 2.4rem) }
-  .wall .dispatch span { margin: .5rem 0 1.4rem }
-  .wall .dispatch div { padding: 1rem 0 }
-}
 .dispatch em { font-style: normal; color: #83d6ff }
-.hint { margin: 1.4rem 0 .4rem }
-.demo .note { font-size: .88rem; color: #96a9c1 }
 
 @media (min-width: 1000px) and (max-height: 780px) {
   .hero-inner { min-height: max(680px,100svh); padding-bottom: 2rem }
@@ -279,20 +256,7 @@ button.feed:focus-visible { outline-offset: -5px }
   .guide { padding: 2.5rem 0 5rem }
   .guide nav { font-size: .92rem; gap: 1.2rem .5rem }
   .guide section + section { padding-top: 2.5rem; margin-top: 2.5rem }
-  .demo { padding-top: 2rem }
-  .switcher { width: 100% }
-  .switcher button { font-size: .88rem; padding: .75rem .4rem; flex: 1; justify-content: center; gap: .35rem }
-  .wall { aspect-ratio: 4/5 }
-  .wall .feed small { display: none }
-  .wall[data-wall=focus] .feed:not(:first-child) span { padding-inline: .12rem; overflow-wrap: anywhere }
-  .wall[data-wall=focus] { grid-template: minmax(0,2fr) minmax(0,1fr) / repeat(3,minmax(0,1fr)) }
-  .wall[data-wall=focus] .feed:first-child { grid-row: 1; grid-column: 1 / -1 }
-  .wall[data-wall=mixed] { grid-template: 1fr 1fr / 1fr 1fr }
-  .wall .dispatch { grid-area: 1 / 1 / 2 / -1; font-size: .83rem }
-  .wall .dispatch b { font-size: 1.1rem }
-  .wall .dispatch div { padding: 1.2cqw 0 }
   .feed span { left: .4rem; bottom: .4rem; right: .4rem; text-align: left; letter-spacing: 0 }
-  .feed b { top: .55rem; bottom: auto }
   .preview .feed span { display: none }
   .preview .dispatch { padding: 2.5cqw; font-size: 3.2cqw }
   .preview .dispatch b { font-size: 4cqw }
@@ -303,7 +267,6 @@ button.feed:focus-visible { outline-offset: -5px }
   header nav a[href='start.html'] { display: flex }
   .actions .btn { padding-inline: .8rem }
   .eyebrow { font-size: .72rem; letter-spacing: .04em }
-  .wall[data-wall=mixed] { aspect-ratio: 3/4 }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important }

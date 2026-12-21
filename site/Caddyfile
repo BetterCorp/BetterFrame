@@ -6,10 +6,13 @@
 :8080 {
     root * /srv
     encode zstd gzip
+    @schedule path /assets/port.html
+    @pages not path /assets/port.html
+    header @schedule Content-Security-Policy "default-src 'self'; script-src 'none'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+    header @pages Content-Security-Policy "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     header {
         X-Content-Type-Options nosniff
         Referrer-Policy strict-origin-when-cross-origin
-        Content-Security-Policy "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         Cache-Control "no-cache"
     }
     file_server

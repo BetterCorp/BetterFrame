@@ -58,7 +58,10 @@ test("claim, acknowledgement and wire validation require a supplied bounded secr
     assert.equal(schema.safeParse({ serial: "device-1", provisioning_secret: "z".repeat(129) }).success, false);
     assert.equal(schema.safeParse({ serial: "device-1" }).success, false);
   }
-  await assert.rejects(registerIoBoxProvisioning({} as never, "device-1", "z".repeat(64)));
+  await assert.rejects(
+    registerIoBoxProvisioning({} as never, "device-1", "z".repeat(64)),
+    /a 64-character device provisioning secret is required/,
+  );
   let acknowledged = false;
   const repo = {
     transact: async (fn: () => Promise<unknown>) => fn(),

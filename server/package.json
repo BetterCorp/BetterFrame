@@ -2,7 +2,7 @@
   "name": "betterframe",
   "version": "0.1.0",
   "private": true,
-  "description": "BetterFrame backend \u2014 BSB v9 service plugins.",
+  "description": "BetterFrame backend — BSB v9 service plugins.",
   "license": "AGPL-3.0-only OR Commercial",
   "type": "module",
   "files": [
@@ -33,11 +33,21 @@
       "afterBuild": [
         "bp:contract"
       ]
-    }
+    },
+    "schemaPackages": [
+      {
+        "package": "@betterportal/plugin-bsb",
+        "version": "11.3.0",
+        "sha256": "269b9506a498937c0ad2ccd041e835be29001d84647ca29affa49f91191d9fbc",
+        "schemas": [
+          "BetterPortalConfigSchema"
+        ]
+      }
+    ]
   },
   "dependencies": {
-    "@betterportal/framework": "^11.0.3",
-    "@betterportal/plugin-bsb": "^11.0.3",
+    "@betterportal/framework": "11.3.0",
+    "@betterportal/plugin-bsb": "11.3.0",
     "@bsb/base": "^9.7.4",
     "anyvali": "^1.1.6",
     "argon2": "^0.44.0",
@@ -48,6 +58,7 @@
     "onvif": "^0.8.1",
     "otpauth": "^9.5.1",
     "pg": "^8.13.1",
+    "srvx": "^1.0.11",
     "uuidv7": "^1.0.2",
     "ws": "^8.20.0"
   },
@@ -55,6 +66,7 @@
     "@types/node": "^26.6.6",
     "@types/pg": "^8.20.0",
     "@types/ws": "^8.18.1",
+    "cross-env": "^10.1.0",
     "playwright": "^1.65.0",
     "socket.io": "4.8.1",
     "socket.io-client": "4.8.1",

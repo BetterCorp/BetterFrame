@@ -26,28 +26,43 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 server_id="$(docker compose ps --all --quiet server)"
-nodered_id="$(docker compose ps --all --quiet nodered)"
-for container_id in "$server_id" "$nodered_id"; do
-  if [ -z "$container_id" ] || [[ "$container_id" == *$'\n'* ]]; then
-    echo "exactly one server and one nodered container are required" >&2; exit 2
+if [ -z "$server_id" ] || [[ "$server_id" == *$'\n'* ]]; then
+  echo "exactly one server container is required" >&2; exit 2
+fi
+backup_services=(server)
+nodered_id=""
+configured_services="$(docker compose config --services)"
+existing_services="$(docker compose ps --all --services --orphans=true)"
+if [[ $'\n'"$existing_services"$'\n' == *$'\n'nodered$'\n'* ]] && [[ $'\n'"$configured_services"$'\n' != *$'\n'nodered$'\n'* ]]; then
+  echo "Node-RED exists outside the active Compose files; set COMPOSE_FILE to include the legacy override before backup" >&2
+  exit 2
+fi
+if [[ $'\n'"$configured_services"$'\n' == *$'\n'nodered$'\n'* ]]; then
+  nodered_id="$(docker compose ps --all --quiet nodered)"
+  if [ -z "$nodered_id" ] || [[ "$nodered_id" == *$'\n'* ]]; then
+    echo "exactly one configured nodered container is required" >&2; exit 2
   fi
-done
-for service in server nodered; do
+  backup_services+=(nodered)
+fi
+for service in "${backup_services[@]}"; do
   container_id="$(docker compose ps --all --quiet "$service")"
   if [ "$(docker inspect --format '{{.State.Running}}' "$container_id")" = true ]; then
     restart_services+=("$service")
   fi
 done
 
-echo "Stopping server and Node-RED while capturing a consistent stack backup." >&2
-docker compose stop server nodered
+echo "Stopping configured writers while capturing a consistent stack backup." >&2
+docker compose stop "${backup_services[@]}"
 docker compose exec -T postgres sh -c 'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="${POSTGRES_DB:-$POSTGRES_USER}"' > "$staging/postgres.dump"
 test -s "$staging/postgres.dump"
 mkdir "$staging/server-data" "$staging/nodered-data"
 docker cp -a "$server_id:/var/lib/betterframe/." "$staging/server-data/"
-docker cp -a "$nodered_id:/data/." "$staging/nodered-data/"
+if [ -n "$nodered_id" ]; then docker cp -a "$nodered_id:/data/." "$staging/nodered-data/"; fi
 test -s "$staging/server-data/secret.key"
 printf 'BetterFrame stack backup v1\nCreated UTC: %s\nDatabase format: pg_dump custom\n' "$(date -u +%FT%TZ)" > "$staging/MANIFEST.txt"
+nodered_included=no
+if [ -n "$nodered_id" ]; then nodered_included=yes; fi
+printf 'Node-RED included: %s\n' "$nodered_included" >> "$staging/MANIFEST.txt"
 
 # Restart promptly; encryption can take longer and may wait for passphrase input.
 if [ "${#restart_services[@]}" -gt 0 ]; then

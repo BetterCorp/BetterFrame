@@ -1,4 +1,12 @@
 import { sendPowerCommand as deliverPowerCommand } from "../../shared/admin/power.js";
+import { webPermissionsForm } from "../../shared/web-permissions.js";
+import { registerWebActionRoutes } from "./routes-web-actions.js";
+import { parseWebActions, webActionsFormDraft } from "../../shared/web-actions.js";
+import { registerSimpleVmsAdminRoutes, simpleVmsManagedPage } from "./routes-simple-vms.js";
+import { listSimpleVmsSources } from "../../shared/simple-vms.js";
+import { simpleVmsLayoutAllowed } from "../../shared/simple-vms-access.js";
+import { registerTrustedCaRoutes } from "./routes-trusted-cas.js";
+import { registerHostnameOverrideRoutes } from "./routes-hostname-overrides.js";
 import { registerOverlayRoutes } from "./routes-overlays.js";
 import { parseSmartUrlForm } from "../../shared/smart-url.js";
 import { visibleTenants } from "../../shared/demo.js";
@@ -7,7 +15,7 @@ import { kioskDebugEnabled, kioskDebugRequirement } from "../../shared/kiosk-cha
  * Admin page routes — overview, cameras, kiosks, labels, etc.
  */
 import { randomUUID } from "node:crypto";
-import { type H3, readBody, getRouterParam, getRequestHeader } from "h3";
+import { type H3, assertBodySize, readBody, getRouterParam, getRequestHeader } from "h3";
 import { debugHtmlPage, htmlPage } from "./html-response.js";
 import type { AdminDeps } from "./index.js";
 import { confirmPairing } from "../../shared/pairing.js";
@@ -28,6 +36,7 @@ import {
   EntityEditPage,
   KiosksPage,
   KioskEditPage,
+  KioskDisplaysFragment,
   LabelsPage,
   LayoutsPage,
   LayoutNewPage,
@@ -732,7 +741,11 @@ async function shiftCellsForInsertion(
 }
 
 export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
+  registerWebActionRoutes(app, deps);
   registerOverlayRoutes(app, deps);
+  registerSimpleVmsAdminRoutes(app, deps);
+  registerTrustedCaRoutes(app, deps);
+  registerHostnameOverrideRoutes(app, deps);
   // ---- Overview -------------------------------------------------------------
 
   app.get("/admin/", async (event) => {
@@ -1260,6 +1273,8 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
 
   app.get("/admin/camera-devices/:id", async (event) => {
     const id = getRouterParam(event, "id") ?? "";
+    const managedPage = await simpleVmsManagedPage(deps.repo, event.context.user?.username, "device", id);
+    if (managedPage) return managedPage;
     const device = await deps.repo.getCameraDeviceById(id);
     if (!device) return new Response(null, { status: 302, headers: { location: "/admin/cameras" } });
     const url = new URL(event.req.url, "http://localhost");
@@ -1466,6 +1481,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       html_content: htmlContent,
       web_url: webUrl,
       smart_url_json: smartUrl,
+      web_permissions_json: (type === "web" || type === "html") && body?.["web_permissions_present"] === "1" ? webPermissionsForm(body) : {},
     });
     notifyKiosks();
     return new Response(null, { status: 302, headers: { location: "/admin/entities" } });
@@ -1476,6 +1492,10 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const id = (getRouterParam(event, "id") ?? "");
     const ent = await deps.repo.getEntityById(id);
     if (!ent) return new Response(null, { status: 302, headers: { location: "/admin/entities" } });
+    if (ent.type === "camera" && ent.camera_id) {
+      const managedPage = await simpleVmsManagedPage(deps.repo, user.username, "camera", ent.camera_id);
+      if (managedPage) return managedPage;
+    }
     return htmlPage(EntityEditPage({
       user: user.username,
       entity: ent,
@@ -1488,10 +1508,14 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const id = (getRouterParam(event, "id") ?? "");
     const ent = await deps.repo.getEntityById(id);
     if (!ent) return new Response(null, { status: 302, headers: { location: "/admin/entities" } });
+    const body = await readBody<Record<string, string>>(event);
     if ((ent as any).managed) {
+      if (["web","html","dashboard","ablesign"].includes(ent.type) && body?.["web_permissions_present"] === "1") {
+        await deps.repo.updateEntity(id, { web_permissions_json: webPermissionsForm(body) });
+        notifyKiosks();
+      }
       return new Response(null, { status: 302, headers: { location: `/admin/entities/${String(id)}` } });
     }
-    const body = await readBody<Record<string, string>>(event);
     const patch: {
       name?: string;
       description?: string | null;
@@ -1500,11 +1524,13 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       web_url?: string | null;
       input_options_json?: Record<string, unknown>;
       smart_url_json?: import("../../schemas/wire/smart-url.js").SmartUrlConfig | null;
+      web_permissions_json?: import("../../shared/web-permissions.js").WebPermissions;
     } = {
       name: (body?.["name"] ?? ent.name).trim(),
       description: (body?.["description"] ?? "").trim() || null,
       input_options_json: elementInputOptions(body ?? {}),
     };
+    if (["web","html","dashboard","ablesign"].includes(ent.type) && body?.["web_permissions_present"] === "1") patch.web_permissions_json = webPermissionsForm(body);
     if (ent.type === "camera") {
       patch.camera_id = body?.["camera_id"] ? String(body["camera_id"] ?? "") : null;
     } else if (ent.type === "html") {
@@ -1708,6 +1734,8 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
   app.get("/admin/layouts/:id", async (event) => {
     const user = event.context.user!;
     const id = (getRouterParam(event, "id") ?? "");
+    const managedPage = await simpleVmsManagedPage(deps.repo, event.context.user?.username, "layout", id);
+    if (managedPage) return managedPage;
     const layout = await deps.repo.getLayoutById(id);
     if (!layout) return new Response(null, { status: 302, headers: { location: "/admin/layouts" } });
     const cells = await deps.repo.layoutCells(id);
@@ -1912,9 +1940,15 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
   // Update a cell's entity binding + dimensions. Legacy content_type/web/html
   // columns are managed by assignCellEntity for bundle compatibility.
   app.post("/admin/layouts/:id/cells/:cellId", async (event) => {
+    await assertBodySize(event, 512 * 1024);
     const layoutId = (getRouterParam(event, "id") ?? "");
     const cellId = (getRouterParam(event, "cellId") ?? "");
+    const cell = await deps.repo.getLayoutCellById(cellId);
+    if (!cell || cell.layout_id !== layoutId) return jsonResponse({ error: "block_not_found" }, 404);
     const body = await readBody<Record<string, string>>(event);
+    let webActions;
+    try { if (body?.["web_actions_present"] === "1") webActions = parseWebActions(webActionsFormDraft(body)); }
+    catch (error) { return jsonResponse({ error: error instanceof Error ? error.message : "Invalid web actions" }, 422); }
 
     const entityIdRaw = body?.["entity_id"];
     const entityId =
@@ -1923,6 +1957,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
 
     // stream_selector + spans + fit are still settable on the cell.
     const dimsPatch: Record<string, unknown> = {};
+    if (webActions !== undefined) await deps.repo.updateLayoutCellOption(cellId, "web_actions", webActions);
     const streamSelector = body?.["stream_selector"];
     if (streamSelector === "auto" || streamSelector === "main" || streamSelector === "sub") {
       dimsPatch["stream_selector"] = streamSelector;
@@ -2074,7 +2109,10 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     if (!display) return new Response(null, { status: 302, headers: { location: "/admin/displays" } });
     const attachedLayouts = await deps.repo.listLayoutsForDisplay(id);
     const attachedIds = new Set(attachedLayouts.map((l) => l.id));
-    const availableLayouts = (await deps.repo.listLayouts()).filter((l) => !attachedIds.has(l.id));
+    const availableLayouts = [];
+    for (const layout of await deps.repo.listLayouts()) {
+      if (!attachedIds.has(layout.id) && await simpleVmsLayoutAllowed(deps.repo.adapter, layout.id, display.kiosk_id ?? "")) availableLayouts.push(layout);
+    }
     const kiosk = display.kiosk_id ? await deps.repo.getKioskById(display.kiosk_id) : null;
     return htmlPage(DisplayEditPage({
       user: user.username,
@@ -2083,7 +2121,15 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       availableLayouts,
       kioskName: kiosk?.name ?? null,
       kiosk,
+      hasDisconnectedSimpleVmsDefault: !!await deps.repo.adapter.get("SELECT 1 FROM simple_vms_display_defaults WHERE display_id = ?", [id]),
     }));
+  });
+
+  app.post("/admin/displays/:id/clear-default", async event => {
+    const id = getRouterParam(event, "id") ?? "";
+    await deps.repo.clearDisplayDefault(id);
+    notifyKiosks();
+    return new Response(null, { status: 303, headers: { location: `/admin/displays/${id}` } });
   });
 
   app.post("/admin/displays/:id", async (event) => {
@@ -2119,7 +2165,10 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const display = await deps.repo.getDisplayById(displayId);
     const attached = await deps.repo.listLayoutsForDisplay(displayId);
     const attachedIds = new Set(attached.map((l) => l.id));
-    const available = (await deps.repo.listLayouts()).filter((l) => !attachedIds.has(l.id));
+    const available = [];
+    for (const layout of await deps.repo.listLayouts()) {
+      if (!attachedIds.has(layout.id) && await simpleVmsLayoutAllowed(deps.repo.adapter, layout.id, display?.kiosk_id ?? "")) available.push(layout);
+    }
     return htmlFragment(
       renderDisplayLayouts(displayId, display?.default_layout_id ?? null, attached, available)
       + renderDefaultLayoutSelect(display?.default_layout_id ?? null, attached, true),
@@ -2184,6 +2233,8 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
   app.get("/admin/cameras/:id", async (event) => {
     const user = event.context.user!;
     const id = (getRouterParam(event, "id") ?? "");
+    const managedPage = await simpleVmsManagedPage(deps.repo, event.context.user?.username, "camera", id);
+    if (managedPage) return managedPage;
     const camera = await deps.repo.getCameraById(id);
     if (!camera) return new Response(null, { status: 302, headers: { location: "/admin/cameras" } });
 
@@ -2450,6 +2501,62 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
 
   // ---- Kiosk edit/delete/labels ---------------------------------------------
 
+  const kioskDisplays = async (kiosk: { id: string; display_id: string | null }) => {
+    const displays = await deps.repo.listDisplaysForKiosk(kiosk.id);
+    if (!displays.length && kiosk.display_id) {
+      const legacyDisplay = await deps.repo.getDisplayById(kiosk.display_id);
+      if (legacyDisplay) displays.push(legacyDisplay);
+    }
+    return displays;
+  };
+
+  const kioskDisplayLayouts = async (kiosk: { id: string; display_id: string | null }) => {
+    const rows = [];
+    for (const display of await kioskDisplays(kiosk)) {
+      const layouts = display.is_enabled ? await deps.repo.listLayoutsForDisplay(display.id) : [];
+      rows.push({ display, layouts });
+    }
+    return rows;
+  };
+
+  app.get("/admin/kiosks/:id/displays/fragment", async (event) => {
+    const kiosk = await deps.repo.getKioskById(getRouterParam(event, "id") ?? "");
+    if (!kiosk) return new Response(null, { status: 404 });
+    return htmlFragment(KioskDisplaysFragment(await kioskDisplayLayouts(kiosk)));
+  });
+
+  app.post("/admin/kiosks/:id/identify-displays/:action", async (event) => {
+    const kiosk = await deps.repo.getKioskById(getRouterParam(event, "id") ?? "");
+    if (!kiosk) return new Response(null, { status: 404 });
+    const action = getRouterParam(event, "action");
+    if (action !== "show" && action !== "hide") return new Response(null, { status: 400 });
+    if (!kiosk.capabilities?.includes("identify-displays-v1")) {
+      return htmlFragment("Update this kiosk to use display identification.");
+    }
+
+    const command = action === "show" ? {
+      action,
+      kiosk_name: kiosk.name,
+      displays: (await kioskDisplays(kiosk)).map((display) => ({
+        name: display.name,
+        native_name: display.native_name,
+        index: display.index,
+      })),
+    } : { action };
+    try {
+      const result = await getCoordinator().requestKiosk<{ visible_displays: number }>(
+        kiosk.id, { type: "identify-displays", command }, 5_000,
+      );
+      if (action === "hide") return htmlFragment("Display identification hidden.");
+      const count = result.visible_displays;
+      if (!Number.isSafeInteger(count) || count < 0) return htmlFragment("The kiosk did not confirm display identification.");
+      if (count === 0) return htmlFragment("No connected displays detected. Identification expires in 5 minutes.");
+      return htmlFragment(`Started identification on ${count} ${count === 1 ? "display" : "displays"}. Hides automatically after 5 minutes.`);
+    } catch {
+      return htmlFragment("The kiosk did not respond. Check its connection and try again.");
+    }
+  });
+
   app.get("/admin/kiosks/:id", async (event) => {
     const user = event.context.user!;
     const id = (getRouterParam(event, "id") ?? "");
@@ -2460,18 +2567,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       name: kl.name,
       role: kl.role,
     }));
-    let displays = await deps.repo.listDisplaysForKiosk(id);
-    if (!displays.length && kiosk.display_id) {
-      const legacyDisplay = await deps.repo.getDisplayById(kiosk.display_id);
-      if (legacyDisplay) displays = [legacyDisplay];
-    }
-    const displayLayouts = [];
-    for (const display of displays) {
-      displayLayouts.push({
-        display,
-        layouts: await deps.repo.listLayoutsForDisplay(display.id),
-      });
-    }
+    const displayLayouts = await kioskDisplayLayouts(kiosk);
     const localLayoutIds = [...new Set(displayLayouts.filter(({ display }) => display.is_enabled)
       .flatMap(({ layouts }) => layouts.map((layout) => layout.id)))];
     const localCameras = new Map((await deps.repo.camerasForLayoutIds(localLayoutIds)).map((camera) => [camera.id, camera]));
@@ -2488,12 +2584,12 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       kiosk,
       labels: kioskLabels,
       allLabels: await deps.repo.listLabels(),
-      displays,
       displayLayouts,
       localCameras: [...localCameras.values()].filter((camera) => camera.type === "onvif"),
       gpioBindings,
       firmwareReleases,
       osReleases,
+      simpleVmsSources: await listSimpleVmsSources(deps.repo, id),
     }));
   });
 
@@ -2556,6 +2652,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
         } as any);
       }
     }
+    getCoordinator().notifyKioskBundleChanged(id);
     return new Response(null, { status: 302, headers: { location: `/admin/kiosks/${id}` } });
   });
 
@@ -2569,25 +2666,6 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const port = Number(body?.["operator_console_port"] ?? "18443");
     if (enabled && !host) throw new Error("Operator Console requires a stable hostname or static IP");
     if (port !== 18443) throw new Error("Managed kiosk images expose the Operator Console on port 18443");
-
-    const simpleVmsEnabled = body?.["simple_vms_enabled"] === "1";
-    const storagePath = (body?.["simple_vms_storage_path"] ?? "").trim() || null;
-    if (simpleVmsEnabled && kiosk.firmware_target !== "betterframe-pc-x86_64") {
-      throw new Error("Co-located SimpleVMS is supported only on managed x86-64 kiosks");
-    }
-    if (simpleVmsEnabled && !storagePath) throw new Error("SimpleVMS requires a dedicated recording mount");
-    if (simpleVmsEnabled && storagePath !== "/var/lib/betterframe/recordings" && !storagePath?.startsWith("/var/lib/betterframe/recordings/")) {
-      throw new Error("SimpleVMS storage must be mounted at /var/lib/betterframe/recordings");
-    }
-
-    let settings: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(body?.["simple_vms_settings_json"] || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("must be an object");
-      settings = parsed as Record<string, unknown>;
-    } catch (err) {
-      throw new Error(`Invalid SimpleVMS settings: ${(err as Error).message}`);
-    }
 
     const tools = (body?.["operator_tools"] ?? "").split(/\r?\n/).flatMap((line) => {
       const separator = line.indexOf("|");
@@ -2603,16 +2681,13 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       operator_console_host: host,
       operator_console_port: port,
       operator_tools_json: JSON.stringify(tools),
-      simple_vms_enabled: simpleVmsEnabled,
-      simple_vms_storage_path: storagePath,
-      simple_vms_settings_json: JSON.stringify(settings),
     } as any);
     getCoordinator().notifyKioskBundleChanged(id);
     getCoordinator().sendToKiosk(id, { type: "operator-console-restart" });
     await audit(deps.repo, event as any, "kiosk.operator_console.update", {
       resource_type: "kiosk",
       resource_id: id,
-      metadata: { enabled, simple_vms_enabled: simpleVmsEnabled },
+      metadata: { enabled },
     });
     return new Response(null, { status: 302, headers: { location: `/admin/kiosks/${id}` } });
   });
@@ -2840,7 +2915,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
   app.post("/admin/kiosks/:id/delete", async (event) => {
     event.context.obs?.log.info("kiosk delete {id} by {user}", { id: getRouterParam(event, "id") ?? "?", user: event.context.user?.username ?? "unknown" });
     const id = (getRouterParam(event, "id") ?? "");
-    await deps.repo.deleteKiosk(id);
+    for (const kioskId of await deps.repo.deleteKiosk(id)) getCoordinator().notifyKioskBundleChanged(kioskId);
     return new Response(null, { status: 302, headers: { location: "/admin/kiosks" } });
   });
 
@@ -3075,7 +3150,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
       const display = await deps.repo.getDisplayById(displayId);
       const attached = await deps.repo.listLayoutsForDisplay(displayId);
       const isAttached = attached.some((l) => l.id === layoutId);
-      if (display?.kiosk_id && isAttached) {
+      if (display?.kiosk_id && display.is_enabled && isAttached) {
         getCoordinator().sendToKiosk(display.kiosk_id, {
           type: "layout-switch",
           display_id: displayId,
@@ -3235,7 +3310,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const cloudAccounts = await deps.repo.listCloudAccounts();
     const ablesignAccounts = await deps.repo.listAbleSignAccounts();
     const updateSchedule = normalizeUpdateSchedule(await deps.repo.getSetupExtra("update_schedule"));
-    return htmlPage(SettingsPage({ cloudAccounts, ablesignAccounts, updateSchedule, layouts: await deps.repo.listLayouts(), displayDefaults: await deps.repo.getDisplayDefaults() }));
+    return htmlPage(SettingsPage({ cloudAccounts, ablesignAccounts, updateSchedule, layouts: (await deps.repo.listLayouts()).filter(l => !l.simple_vms_source_id), displayDefaults: await deps.repo.getDisplayDefaults() }));
   });
 
   app.post("/admin/settings/display-defaults", async (event) => {
@@ -3243,11 +3318,13 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const raw = body?.["layout_ids"];
     const layoutIds = [...new Set((Array.isArray(raw) ? raw : raw ? [raw] : []).map(String))];
     const defaultLayoutId = String(body?.["default_layout_id"] ?? "") || null;
-    const existing = new Set((await deps.repo.listLayouts()).map(l => l.id));
-    if (layoutIds.some(id => !existing.has(id)) || (defaultLayoutId && !layoutIds.includes(defaultLayoutId))) {
+    const existing = new Set((await deps.repo.listLayouts()).filter(l => !l.simple_vms_source_id).map(l => l.id));
+    const { autoAssignAll } = await deps.repo.getDisplayDefaults();
+    const assigned = autoAssignAll ? [...existing] : layoutIds;
+    if (assigned.some(id => !existing.has(id)) || (defaultLayoutId && !assigned.includes(defaultLayoutId))) {
       return new Response("Default layout must be selected from the assigned layouts", { status: 400 });
     }
-    await deps.repo.setSetupExtra("display_defaults", { layoutIds, defaultLayoutId });
+    await deps.repo.setSetupExtra("display_defaults", { layoutIds: assigned, defaultLayoutId, ...(autoAssignAll ? { autoAssignAll } : {}) });
     return new Response(null, { status: 302, headers: { location: "/admin/settings" } });
   });
 
@@ -3508,6 +3585,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     await deps.repo.updateKiosk(id, { enabled } as any);
     const kiosk = await deps.repo.getKioskById(id);
     if (!kiosk) return jsonResponse({ error: "not_found" }, 404);
+    getCoordinator().notifyKioskBundleChanged(id);
     return jsonResponse({ kiosk });
   });
 

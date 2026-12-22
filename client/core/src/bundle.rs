@@ -62,7 +62,17 @@ pub struct KioskBundle {
     pub gpio_bindings: Vec<BundleGpioBinding>,
     #[serde(default)]
     pub operator_console: OperatorConsoleConfig,
+    #[serde(default)]
+    pub trusted_cas: Vec<TrustedCa>,
+    #[serde(default)]
+    pub catalog_metadata: crate::local_api::CatalogMetadata,
     pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TrustedCa {
+    pub pem: String,
+    pub fingerprint_sha256: String,
 }
 
 impl KioskBundle {
@@ -90,6 +100,8 @@ impl KioskBundle {
         }
         if let Some(d) = &self.display {
             return vec![BundleDisplayWithLayouts {
+                native_name: None,
+                physical_index: None,
                 id: d.id.clone(),
                 name: d.name.clone(),
                 width_px: d.width_px,
@@ -123,6 +135,10 @@ pub struct BundleDisplay {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BundleDisplayWithLayouts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_name: Option<String>,
+    #[serde(default)]
+    pub physical_index: Option<usize>,
     #[serde(deserialize_with = "de_flexible_id")]
     pub id: String,
     pub name: String,
@@ -180,6 +196,10 @@ pub struct BundleCell {
     pub fit: String,
     #[serde(default)]
     pub smart_url: Option<SmartUrlConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_actions: Option<WebActions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_permissions: Option<WebPermissions>,
     #[serde(default)]
     pub local_storage: Option<std::collections::HashMap<String, String>>,
     #[serde(default)]
@@ -199,7 +219,47 @@ pub struct SmartUrlConfig {
     pub session_check_interval_ms: Option<u32>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WebPermissions {
+    pub audio: bool,
+    pub autoplay: bool,
+    pub microphone: bool,
+    pub camera: bool,
+    pub location: bool,
+    pub notifications: bool,
+    pub clipboard: bool,
+    pub device_info: bool,
+    pub protected_media: bool,
+    pub cross_site_storage: bool,
+    pub pointer_lock: bool,
+}
+impl Default for WebPermissions {
+    fn default() -> Self { Self {
+        audio: true,
+        autoplay: true,
+        microphone: false,
+        camera: false,
+        location: false,
+        notifications: false,
+        clipboard: false,
+        device_info: false,
+        protected_media: false,
+        cross_site_storage: false,
+        pointer_lock: false,
+    } }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct WebActions {
+    pub revision: String,
+    #[serde(default)]
+    pub on_load: Vec<SmartUrlStep>,
+    #[serde(default)]
+    pub groups: std::collections::BTreeMap<String, Vec<SmartUrlStep>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SmartUrlStep {
     #[serde(rename = "type")]
     pub step_type: String,
@@ -242,6 +302,8 @@ pub struct BundleCamera {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub simple_vms_managed: bool,
+    #[serde(default)]
+    pub simple_vms_http_url: Option<String>,
     #[serde(default)]
     pub recording_config: serde_json::Value,
     #[serde(rename = "type")]

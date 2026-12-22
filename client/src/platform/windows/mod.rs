@@ -25,7 +25,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DISPLAY_DEVICE_MIRRORING_DRIVER, DISPLAY_DEVICEW, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_TOP,
     DT_VCENTER, DeleteObject, DrawTextW, ENUM_CURRENT_SETTINGS, EndPaint, EnumDisplayDevicesW,
     EnumDisplaySettingsExW, FillRect, HBRUSH, HDC, InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT,
-    PS_SOLID, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
+    PS_SOLID, SelectObject, SetBkMode, SetTextColor,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -44,10 +44,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, SetTimer, WM_TIMER, HWND_MESSAGE,
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     GetClientRect, GetMessageW, GetSystemMetrics, HMENU, HWND_BROADCAST, LoadIconW, MSG,
     PostQuitMessage, RegisterClassW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN, SMTO_ABORTIFHUNG,
-    SW_SHOWMAXIMIZED, SendMessageTimeoutW, ShowWindow, TranslateMessage, WM_DESTROY,
+    SendMessageTimeoutW, ShowWindow, TranslateMessage, WM_DESTROY,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PAINT, WM_SYSCOMMAND, WNDCLASSW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -72,6 +73,9 @@ use crate::core::state::ClientState;
 mod host;
 mod renderer;
 mod storage;
+mod trusted_cas;
+mod hostname_overrides;
+mod web_runtime;
 
 use host::*;
 use renderer::*;
@@ -175,7 +179,7 @@ struct CameraPipeline {
 static CAMERA_PIPELINES: OnceLock<Mutex<HashMap<String, CameraPipeline>>> = OnceLock::new();
 
 thread_local! {
-    static WEBVIEWS: RefCell<HashMap<String, WebView>> = RefCell::new(HashMap::new());
+    static WEBVIEWS: RefCell<HashMap<String, web_runtime::Entry>> = RefCell::new(HashMap::new());
     static WEBVIEW_FAILURES: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
     static WEB_CONTEXT: RefCell<WebContext> = RefCell::new(WebContext::new(Some(webview_data_dir())));
 }
@@ -431,14 +435,20 @@ async fn run_agent(server_url: String, app: Arc<Mutex<Option<Child>>>) -> Result
             }
         });
     }
+    tokio::spawn(trusted_cas::watch_machine_trust(app.clone()));
+
     {
         let state = state.clone();
+        let app_for_network = app.clone();
         tokio::spawn(async move {
             loop {
                 let snapshot = state.lock().unwrap().clone();
                 if let Some(key) = snapshot.kiosk_key.as_deref() {
                     match heartbeat(&snapshot.server_url, key, &snapshot).await {
-                        Ok(next) => {
+                        Ok((next, routing_changed)) => {
+                            if routing_changed {
+                                if let Err(error) = restart_app(&app_for_network) { warn!("restart renderer after network settings changed: {error}"); }
+                            }
                             match update_state(|latest| {
                                 latest.managed_config_applied_version = next.managed_config_applied_version;
                                 latest.managed_config_error = next.managed_config_error;
@@ -581,7 +591,7 @@ async fn pair(server_url: &str) -> Result<ClientState, String> {
                 .json(&serde_json::json!({
                     "proposed_name": hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "Windows Kiosk".to_string()),
                     "hardware_model": "Windows Desktop", "firmware_target": "windows-x64",
-                    "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select"],
+                    "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select", "web-action-groups-v1", "hostname-overrides-v1"],
                     "managed_image": false, "secure_claim": true
                 })).send().await.and_then(|response| response.error_for_status());
             let init = match response {
@@ -788,6 +798,12 @@ async fn handle_agent_command(
 ) -> Result<(), String> {
     let current_policy = load_policy();
     match cmd {
+        AgentCommand::WebAction(request) => {
+            if let Err(error) = web_runtime::enqueue(request.clone(), app) {
+                let snapshot = state.lock().unwrap().clone();
+                web_runtime::report(&snapshot.server_url, snapshot.kiosk_key.as_deref().unwrap_or(""), request, Err(error));
+            }
+        }
         AgentCommand::ReloadBundle => {
             let snapshot = state.lock().unwrap().clone();
             if let Some(key) = snapshot.kiosk_key.as_deref() {
@@ -907,7 +923,7 @@ async fn heartbeat(
     server_url: &str,
     key: &str,
     state: &ClientState,
-) -> Result<ClientState, HeartbeatError> {
+) -> Result<(ClientState, bool), HeartbeatError> {
     let displays = query_displays();
     info!(
         "heartbeat reporting {} display(s): {}",
@@ -925,9 +941,12 @@ async fn heartbeat(
         .post(format!("{server_url}/api/kiosk/heartbeat"))
         .bearer_auth(key)
         .json(&serde_json::json!({
+            "trusted_ca_status": trusted_cas::unapproved_report(server_url),
+            "hostname_policy_status": hostname_overrides::report(),
             "bundle_version": state.bundle_version.as_deref(),
             "kiosk_app_version": kiosk_app_version(),
             "firmware_target": "windows-x64",
+            "capabilities": ["windows", "desktop_app", "rtsp", "d3d11", "mouse", "keyboard", "app_restart", "display_select", "web-action-groups-v1", "hostname-overrides-v1"],
             "os_version": std::env::consts::OS,
             "os_update_compatibility": "windows-desktop",
             "displays": displays,
@@ -953,6 +972,9 @@ async fn heartbeat(
         .json::<HeartbeatResponse>()
         .await
         .map_err(|e| HeartbeatError::Other(format!("heartbeat response: {e}")))?;
+    if let Some(cas) = body.trusted_cas { save_trusted_cas(&cas).map_err(HeartbeatError::Other)?; }
+    let routing_changed = body.hostname_policy.as_ref().map(|policy| hostname_overrides::accept(policy, server_url))
+        .transpose().map_err(HeartbeatError::Other)?.unwrap_or(false);
     let mut next = state.clone();
     if let Some(pending) = body.pending_config {
         match apply_pending_config(&pending) {
@@ -965,7 +987,7 @@ async fn heartbeat(
             }
         }
     }
-    Ok(next)
+    Ok((next, routing_changed))
 }
 
 async fn report_layout_change(
@@ -992,7 +1014,8 @@ async fn report_layout_change(
 }
 
 fn start_app(slot: &Arc<Mutex<Option<Child>>>) -> Result<(), String> {
-    if slot.lock().unwrap().is_some() {
+    let mut guard = slot.lock().unwrap();
+    if guard.is_some() {
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
@@ -1000,7 +1023,7 @@ fn start_app(slot: &Arc<Mutex<Option<Child>>>) -> Result<(), String> {
         .arg("app")
         .spawn()
         .map_err(|e| format!("start app: {e}"))?;
-    *slot.lock().unwrap() = Some(child);
+    *guard = Some(child);
     Ok(())
 }
 
@@ -1180,7 +1203,8 @@ mod tests {
         ]);
         let script = initialization_script(Some(&values));
 
-        assert!(script.starts_with("try{document.documentElement"));
+        assert!(script.starts_with("window.__betterframe_document_id="));
+        assert!(script.contains("try{document.documentElement.style.cursor='none';}catch(_e){}"));
         assert!(script.contains("localStorage.setItem(\"screenId\",\"101\")"));
         assert!(script.contains("localStorage.setItem(\"screenToken\",\"token\")"));
     }

@@ -4,19 +4,19 @@
 # What it does (every step idempotent — safe to re-run for updates):
 #   1. clone or `git pull` the BetterFrame repo into the invoking user's home
 #   2. install OS deps: Docker + compose, GTK4/GStreamer/WebKit dev libs,
-#      cage + seatd, rust toolchain (via rustup) if missing
+#      Sway + seatd, rust toolchain (via rustup) if missing
 #   3. bring up the Docker stack (server + Angie proxy + Node-RED) via
 #      `docker compose up -d --build`
 #   4. build the Rust kiosk binary as the invoking user, install to
 #      /opt/betterframe/kiosk/betterframe-kiosk
-#   5. provision the unprivileged `bfkiosk` user + cage PAM stack + systemd
+#   5. provision the unprivileged `bfkiosk` user + Sway PAM stack + systemd
 #      unit, disable any display manager, set multi-user.target as default
 #   6. enable + start the kiosk service
 #
 # Re-run after every git change to pull + rebuild + redeploy.
 #
 # Usage:  sudo ./deploy/scripts/setup-pi-kiosk.sh [client|server|both]
-#         client = kiosk-only host (Rust binary + cage + systemd unit)
+#         client = kiosk-only host (Rust binary + Sway + systemd unit)
 #         server = headless server host (Docker stack only, no kiosk)
 #         both   = single-box install of both (default)
 #
@@ -30,6 +30,18 @@
 #   BF_NO_REBOOT=1                 don't auto-reboot when boot-time files changed
 
 set -euo pipefail
+
+retire_pi_legacy_gateway() {
+  local marker=${1:-/var/lib/betterframe/kiosk/firmware-applying.json}
+  local previously_pending=${2:-0}
+  if [[ -f $marker || $previously_pending == 1 ]] || ! systemctl is-active --quiet betterframe-kiosk.service; then
+    echo 'Legacy media gateway retained until BF starts successfully; rerun setup afterward to retire it.'
+    return 0
+  fi
+  if [[ $(systemctl show betterframe-mediamtx.service -p LoadState --value 2>/dev/null || echo not-found) != not-found ]]; then
+    systemctl disable --now betterframe-mediamtx.service || echo 'Could not retire the legacy media gateway; BF startup is unaffected.' >&2
+  fi
+}
 
 if [ "$EUID" -ne 0 ]; then
   echo "error: must run as root (sudo $0)" >&2
@@ -138,12 +150,12 @@ if [ "${INSTALL_SERVER}" = "1" ]; then
 fi
 
 # ----------------------------------------------------------------------------
-# 4. Kiosk runtime deps (GTK/GStreamer/WebKit + cage + seatd)
+# 4. Kiosk runtime deps (GTK/GStreamer/WebKit + Sway + seatd)
 # ----------------------------------------------------------------------------
 if [ "${INSTALL_KIOSK}" = "1" ]; then
   echo "==> Installing kiosk runtime deps"
   apt-get install -y --no-install-recommends \
-    cage seatd \
+    sway seatd \
     libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
     libwebkitgtk-6.0-dev pkg-config build-essential \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
@@ -223,21 +235,6 @@ if [ "${INSTALL_KIOSK}" = "1" ]; then
   install -d -o bfkiosk -g bfkiosk -m 755 /var/lib/betterframe/kiosk
   install -d -o bfkiosk -g bfkiosk -m 750 /var/lib/betterframe/recordings
 
-  MEDIAMTX_VERSION="$(cat "${REPO_ROOT}/deploy/mediamtx.version")"
-  case "$(uname -m)" in
-    x86_64) MEDIAMTX_ARCH=amd64 ;;
-    aarch64) MEDIAMTX_ARCH=arm64 ;;
-    armv7l) MEDIAMTX_ARCH=armv7 ;;
-    *) echo "error: unsupported MediaMTX architecture $(uname -m)" >&2; exit 1 ;;
-  esac
-  MEDIAMTX_ARCHIVE="mediamtx_v${MEDIAMTX_VERSION}_linux_${MEDIAMTX_ARCH}.tar.gz"
-  MEDIAMTX_TMP="$(mktemp -d)"
-  curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/${MEDIAMTX_ARCHIVE}" -o "${MEDIAMTX_TMP}/${MEDIAMTX_ARCHIVE}"
-  curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/checksums.sha256" -o "${MEDIAMTX_TMP}/checksums.sha256"
-  (cd "${MEDIAMTX_TMP}" && grep -F "${MEDIAMTX_ARCHIVE}" checksums.sha256 | sha256sum -c - && tar -xzf "${MEDIAMTX_ARCHIVE}" mediamtx)
-  install -d -m 755 /opt/betterframe/mediamtx
-  install -m 755 "${MEDIAMTX_TMP}/mediamtx" /opt/betterframe/mediamtx/mediamtx
-  rm -rf "${MEDIAMTX_TMP}"
   echo "    installed → ${BIN_DST}"
 
   # Allow managed timezone changes through polkit.
@@ -330,13 +327,14 @@ for name in ['default','left_ptr','arrow','watch','hand2','text','xterm',
     /usr/share/icons/betterframe-empty/cursor.theme 100 2>/dev/null || true
 
   echo "==> Installing PAM + systemd unit + firmware rollback hook"
-  install -m 644 "${REPO_ROOT}/deploy/pam.d/cage" /etc/pam.d/cage
+  install -m 644 "${REPO_ROOT}/deploy/pam.d/betterframe-kiosk" /etc/pam.d/betterframe-kiosk
+  install -D -m 644 "${REPO_ROOT}/deploy/sway/betterframe.conf" /etc/sway/betterframe.conf
+  install -m 755 "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.py" /usr/local/sbin/betterframe-trusted-cas.py
+  install -m 644 "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.service" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.path" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.timer" /etc/systemd/system/
+  systemctl enable betterframe-trusted-cas.service betterframe-trusted-cas.path betterframe-trusted-cas.timer
   install -m 644 "${REPO_ROOT}/deploy/systemd/betterframe-kiosk.service" \
     /etc/systemd/system/betterframe-kiosk.service
-  install -m 644 "${REPO_ROOT}/deploy/systemd/betterframe-mediamtx.service" \
-    /etc/systemd/system/betterframe-mediamtx.service
   install -d -m 755 /etc/betterframe
-  install -m 644 "${REPO_ROOT}/deploy/mediamtx.yml" /etc/betterframe/mediamtx.yml
   install -m 755 "${REPO_ROOT}/deploy/systemd/betterframe-firmware-rollback.sh" \
     /usr/local/sbin/betterframe-firmware-rollback.sh
   install -m 644 "${REPO_ROOT}/deploy/systemd/betterframe-rauc-mark-good.service" \
@@ -371,15 +369,23 @@ EOF
   install -d -m 2755 -o root -g systemd-journal /var/lib/betterframe/journal
   if ! mountpoint -q /var/log/journal; then cp -an /var/log/journal/. /var/lib/betterframe/journal/; fi
   systemctl daemon-reload
+  if ! systemctl start betterframe-trusted-cas.service betterframe-trusted-cas.path betterframe-trusted-cas.timer; then
+    echo "Warning: certificate provisioning could not start; inspect its status.json and journal. Continuing kiosk installation." >&2
+  fi
   systemctl enable --now var-log-journal.mount
   systemctl restart systemd-journald
   journalctl --flush
   systemctl enable --now betterframe-log-upload.service
   systemctl enable betterframe-kiosk.service
-  systemctl enable --now betterframe-mediamtx.service
   systemctl enable betterframe-rauc-mark-good.service
   # Restart picks up new binary on re-run.
-  systemctl restart betterframe-kiosk.service || true
+  upgrade_pending=0
+  if [[ -f /var/lib/betterframe/kiosk/firmware-applying.json ]]; then upgrade_pending=1; fi
+  if systemctl restart betterframe-kiosk.service; then
+    retire_pi_legacy_gateway /var/lib/betterframe/kiosk/firmware-applying.json "$upgrade_pending"
+  else
+    echo 'BF restart failed; the legacy media gateway is retained.' >&2
+  fi
 
   # --------------------------------------------------------------------------
   # 9. Plymouth boot splash — hide kernel text + Pi rainbow, show BF logo

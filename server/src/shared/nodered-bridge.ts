@@ -1,8 +1,10 @@
+import { createError } from "h3";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 export interface NoderedConfig {
   baseUrl: string;
+  enabled?: boolean;
   timeoutMs?: number;
 }
 
@@ -45,6 +47,16 @@ export interface NoderedBridge {
 }
 
 export function initNoderedBridge(config: NoderedConfig, log: NoderedLog): NoderedBridge {
+  if (!config.enabled) {
+    const unavailable = () => { throw createError({statusCode:503,statusMessage:"Legacy Node-RED hosting is disabled; configure automation in BetterPortal"}); };
+    return {
+      forward() {},
+      signDisplayScope: unavailable,
+      async listDashboards() { return unavailable(); },
+      async reconcileServerConfigs() { return "noop"; },
+      async deleteTenant() { return true; },
+    };
+  }
   const base = config.baseUrl.replace(/\/+$/, "");
   const timeoutMs = config.timeoutMs ?? 3000;
   const managerToken = process.env["BF_NODERED_MANAGER_SECRET"]

@@ -3,6 +3,17 @@
 pub use betterframe_client_core as core;
 pub use core::bundle;
 mod network;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod desktop_hostnames;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod native_hostname_resolver;
+pub use core::trusted_cas;
+#[cfg(target_os = "linux")]
+#[path = "platform/linux/trusted_cas.rs"]
+mod linux_trusted_cas;
+#[cfg(target_os = "linux")]
+#[path = "platform/linux/hostname_overrides.rs"]
+mod linux_hostname_overrides;
 mod diagnostic_logs;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux/journal_logs.rs"]
@@ -90,6 +101,11 @@ fn main() {
     #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--test-overlays") {
         ui::test_overlay_refresh();
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|arg| arg == "--test-local-api") {
+        ui::test_local_api();
         return;
     }
     use gstreamer::prelude::PluginFeatureExtManual;

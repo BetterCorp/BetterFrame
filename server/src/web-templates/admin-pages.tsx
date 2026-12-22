@@ -1,3 +1,9 @@
+import { WebPermissionsEditor } from "./web-permissions-editor.js";
+import { SimpleVmsKioskCard } from "./simple-vms-pages.js";
+import type { SimpleVmsSummary } from "../shared/simple-vms.js";
+import { webPermissionsForm } from "../shared/web-permissions.js";
+import { WebActionsEditor } from "./web-actions-editor.js";
+import type { WebActions } from "../shared/web-actions.js";
 import { smartUrlFormDraft } from "../shared/smart-url.js";
 import { effectiveFirmwareChannel, kioskDebugEnabled, kioskDebugRequirement } from "../shared/kiosk-channels.js";
 /**
@@ -1117,7 +1123,7 @@ function entityFormScript(rootId: string): string {
     `function t(){var v=sel?sel.value:"html";` +
     `if(cf)cf.style.display=v==='camera'?'block':'none';` +
     `if(wf)wf.style.display=v==='web'?'block':'none';` +
-    `if(hf)hf.style.display=v==='html'?'block':'none';}` +
+    `if(hf)hf.style.display=v==='html'?'block':'none';var p=root.querySelector('[data-web-permissions]');if(p)p.style.display=v==='camera'?'none':'block';}` +
     `if(sel)sel.addEventListener('change',t);t();})()`
   );
 }
@@ -1149,7 +1155,7 @@ function SmartUrlEditor({ config }: { config?: import("../schemas/wire/smart-url
             onclick={`var d=document.createElement('div');d.style='display:grid;grid-template-columns:100px 1fr auto;gap:4px;margin-bottom:4px;align-items:center';var n=Array.from(document.querySelectorAll('#steps-entity select')).reduce(function(m,s){return Math.max(m,Number(s.name.split('_')[1])+1)},0);d.innerHTML='<select name=\"step_'+n+'_type\" class=\"form-input\" style=\"font-size:0.75rem\"><option value=\"navigate\">navigate</option><option value=\"fill\">fill</option><option value=\"click\">click</option><option value=\"wait\">wait</option><option value=\"wait_for\">wait_for</option><option value=\"javascript\">javascript</option></select><input name=\"step_'+n+'_value\" type=\"text\" class=\"form-input\" style=\"font-size:0.75rem\" placeholder=\"value\"><button type=\"button\" class=\"btn btn-sm btn-danger\" style=\"padding:2px 6px\" onclick=\"this.closest(\\'div\\').remove()\">x</button>';document.getElementById('steps-entity').appendChild(d)`}
           >+ Add Step</button>
           <div style="margin-top:0.5rem">
-            <label style="font-size:0.7rem">Login URL prefix (run authentication steps when the path starts with this)</label>
+            <label style="font-size:0.7rem">Login path or full URL prefix (run authentication steps when it starts with this)</label>
             <input name="smart_url_login_detect" type="text" class="form-input" style="font-size:0.75rem"
               value={config?.login_detect_url ?? ""} placeholder="e.g. /auth or https://example.com/login" />
           </div>
@@ -1215,6 +1221,7 @@ export function EntityNewPage(props: EntityNewPageProps) {
             </div>
           </div>
 
+          <div data-web-permissions="1" style={selType === "camera" ? "display:none" : ""}><WebPermissionsEditor config={v["web_permissions_present"] ? webPermissionsForm(v) : undefined} /></div>
           <button type="submit" class="btn btn-primary">Create Entity</button>
           <a href="/admin/entities" class="btn btn-ghost" style="margin-left:0.5rem">Cancel</a>
         </form>
@@ -1332,6 +1339,7 @@ export function EntityEditPage(props: EntityEditPageProps) {
               </div>
             )}
 
+            {["web","html","dashboard","ablesign"].includes(e.type) && <WebPermissionsEditor config={props.values?.["web_permissions_present"] ? webPermissionsForm(props.values) : e.web_permissions_json} />}
             <div class="card" style="box-shadow:none; border:1px solid #eee; margin:1rem 0; padding:1rem">
               <h3 style="margin:0 0 0.75rem; font-size:0.95rem">ioBOX Input</h3>
               <div class="form-group">
@@ -1380,7 +1388,24 @@ interface KiosksProps {
   error?: string;
 }
 
+function KioskDisplayIdentification(kiosk: Pick<Kiosk, "id" | "capabilities">) {
+  if (!kiosk.capabilities?.includes("identify-displays-v1")) return undefined;
+  const endpoint = `/admin/kiosks/${encodeURIComponent(kiosk.id)}/identify-displays`;
+  const controlsId = `identify-displays-${kiosk.id}`;
+  const statusId = `${controlsId}-status`;
+  return (
+    <div id={controlsId} hx-sync={`#${controlsId}:queue last`} hx-target={`#${statusId}`}>
+      <div style="display:flex; gap:.5rem; flex-wrap:wrap">
+        <button type="button" class="btn btn-sm" hx-post={`${endpoint}/show`}>Show display identification</button>
+        <button type="button" class="btn btn-sm btn-ghost" hx-post={`${endpoint}/hide`}>Hide display identification</button>
+      </div>
+      <div id={statusId} role="status" class="form-hint"></div>
+    </div>
+  );
+}
+
 export function KiosksPage(props: KiosksProps) {
+  const hasIdentification = props.kiosks.some((kiosk) => kiosk.capabilities?.includes("identify-displays-v1"));
   return (
     <Layout title="Kiosks" user={props.user} activeNav="kiosks" flash={props.error ? { type: "error", message: props.error } : undefined}>
       <div class="two-col">
@@ -1396,6 +1421,7 @@ export function KiosksPage(props: KiosksProps) {
                   <th>Hardware</th>
                   <th>Last Seen</th>
                   <th>Status</th>
+                  {hasIdentification && <th>Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -1413,6 +1439,7 @@ export function KiosksPage(props: KiosksProps) {
                           : <span class="badge badge-gray">Disabled</span>
                         }
                       </td>
+                      {hasIdentification && <td>{KioskDisplayIdentification(k)}</td>}
                     </tr>
                   ))
                 )}
@@ -1926,11 +1953,7 @@ export function CameraEditPage(props: CameraEditProps) {
                 <div class="form-hint">Show movement and camera presets in the operator console.</div>
               </div>
             )}
-            <div class="form-group">
-              <label for="recording_config_json">SimpleVMS Recording Configuration</label>
-              <textarea id="recording_config_json" name="recording_config_json" class="form-input" rows="8">{JSON.stringify(cam.recording_config_json ?? {}, null, 2)}</textarea>
-              <div class="form-hint">BetterFrame-owned dynamic camera, stream, and plugin values. The kiosk validates these against the installed SimpleVMS schema.</div>
-            </div>
+
             {cam.type === "onvif" && (
               <div style="margin-top:1rem; padding-top:1rem; border-top:1px solid #eee">
                 <h3 style="margin:0 0 0.5rem; font-size:0.95rem">Event Routing</h3>
@@ -2156,6 +2179,7 @@ interface KioskEditProps {
   gpioBindings?: KioskGpioBinding[];
   firmwareReleases?: FirmwareRelease[];
   osReleases?: OsUpdateRelease[];
+  simpleVmsSources?: SimpleVmsSummary[];
   error?: string;
   success?: string;
 }
@@ -2455,10 +2479,6 @@ function OperatorConsoleCard(props: { kiosk: Kiosk }) {
           <div class="form-group"><label>HTTPS port</label><input name="operator_console_port" type="number" class="form-input" value="18443" readonly /></div>
         </div>
         <div class="form-group"><label>Monitor 2 links</label><textarea name="operator_tools" class="form-input" rows="4" placeholder="Incidents|https://incident.example/">{tools.map((tool) => `${tool.label}|${tool.url}`).join("\n")}</textarea><div class="form-hint">One <code>Label|https://URL</code> entry per line.</div></div>
-        <hr style="border:0;border-top:1px solid #eee;margin:1rem 0" />
-        <label style="display:block; margin-bottom:.75rem"><input type="checkbox" name="simple_vms_enabled" value="1" checked={k.simple_vms_enabled} /> Enable co-located SimpleVMS (managed x86-64 only)</label>
-        <div class="form-group"><label>Dedicated recording mount</label><input name="simple_vms_storage_path" class="form-input" value={k.simple_vms_storage_path ?? ""} placeholder="/var/lib/betterframe/recordings" /></div>
-        <div class="form-group"><label>Dynamic SimpleVMS settings</label><textarea name="simple_vms_settings_json" class="form-input" rows="6">{JSON.stringify(vmsSettings, null, 2)}</textarea></div>
         <button type="submit" class="btn btn-primary">Save &amp; Push</button>
         {origin ? <a class="btn btn-ghost" style="margin-left:.5rem" href={origin}>Open Console</a> : null}
         {k.operator_console_host ? <a class="btn btn-ghost" style="margin-left:.5rem" href={`http://${k.operator_console_host}:18090/local/operator-certificate.crt`}>Download trust certificate</a> : null}
@@ -2478,8 +2498,55 @@ function OperatorConsoleCard(props: { kiosk: Kiosk }) {
   );
 }
 
+function displayAvailabilityBadge(display: Display) {
+  if (display.is_available === true) return <span class="badge badge-green">Connected</span>;
+  if (display.is_available === false) return <span class="badge badge-gray">Disconnected</span>;
+  return <span class="badge badge-gray">Unknown</span>;
+}
+
+export function KioskDisplaysFragment(rows: NonNullable<KioskEditProps["displayLayouts"]>) {
+  if (!rows.length) return <p style="color:#999">No displays associated with this kiosk</p>;
+  return (
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name</th><th>Resolution</th><th>Connection</th><th>Power</th><th>Layout</th></tr></thead>
+        <tbody>
+          {rows.map(({ display, layouts }) => (
+            <tr>
+              <td>
+                <a href={`/admin/displays/${display.id}`}><strong>{display.name}</strong></a>
+                {!display.is_enabled && <span class="badge badge-gray" style="margin-left:.5rem">Disabled</span>}
+              </td>
+              <td>{String(display.width_px)}x{String(display.height_px)}<br /><small>Index {String(display.index)}</small></td>
+              <td>{displayAvailabilityBadge(display)}</td>
+              <td>{powerBadge(display.actual_power_state)}</td>
+              <td>
+                {display.is_enabled && (layouts.length ? (
+                  <form method="post" action={`/admin/displays/${display.id}/layout`}
+                    hx-post={`/admin/displays/${display.id}/layout`} hx-swap="none"
+                    style="display:flex; gap:.5rem; align-items:center">
+                    <select name="layout_id" aria-label={`Layout for ${display.name}`} class="form-input">
+                      {layouts.map((layout) => (
+                        <option value={layout.id} selected={layout.id === display.active_layout_id}>
+                          {layout.name}{layout.id === display.active_layout_id ? " (active)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="submit" class="btn btn-sm">Switch</button>
+                  </form>
+                ) : <span style="color:#999">No attached layouts</span>)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function KioskEditPage(props: KioskEditProps) {
   const k = props.kiosk;
+  const displayIdentification = KioskDisplayIdentification(k);
   const localLayouts = [...new Map((props.displayLayouts ?? [])
     .filter(({ display }) => display.is_enabled)
     .flatMap(({ layouts }) => layouts)
@@ -2513,6 +2580,12 @@ export function KioskEditPage(props: KioskEditProps) {
             <button type="submit" class="btn btn-primary">Save</button>
             <a href="/admin/kiosks" class="btn btn-ghost" style="margin-left:0.5rem">Back</a>
           </form>
+          <div style="margin-top:1rem">
+            <a class="btn btn-ghost" href={'/admin/hostname-overrides/kiosks/' + encodeURIComponent(k.id)}>Network settings</a>
+          </div>
+          {displayIdentification && (
+            <div style="margin-top:1rem">{displayIdentification}</div>
+          )}
           <div style="margin-top:1rem; color:#666; font-size:0.85rem">
             <div>Hardware: {k.hardware_model ?? "—"}</div>
             <div>Paired: {k.paired_at ? <LocalTime value={k.paired_at} /> : "—"}</div>
@@ -2565,47 +2638,6 @@ export function KioskEditPage(props: KioskEditProps) {
                   "hx-swap": "none",
                 }}
               >Standby</button>
-            </div>
-          ) : null}
-
-          {props.displayLayouts && props.displayLayouts.length > 0 ? (
-            <div style="margin-top:1rem; padding-top:1rem; border-top:1px solid #eee">
-              <div style="font-size:0.85rem; font-weight:600; margin-bottom:0.5rem">Switch Layout By Display</div>
-              <div style="display:grid; gap:0.75rem">
-                {props.displayLayouts.map(({ display, layouts }) => (
-                  <form
-                    method="post"
-                    action={`/admin/displays/${String(display.id)}/layout`}
-                    style="display:grid; grid-template-columns:minmax(130px, 0.8fr) minmax(180px, 1fr) auto; gap:0.5rem; align-items:center"
-                    {...{
-                      "hx-post": `/admin/displays/${String(display.id)}/layout`,
-                      "hx-swap": "none",
-                    }}
-                  >
-                    <div style="font-size:0.85rem">
-                      <a href={`/admin/displays/${String(display.id)}`}><strong>{display.name}</strong></a>
-                      <div style="color:#666; font-size:0.75rem">{String(display.width_px)}x{String(display.height_px)}</div>
-                    </div>
-                    {layouts.length > 0 ? (
-                      <select name="layout_id" class="form-input">
-                        {layouts.map((l) => (
-                          <option
-                            value={String(l.id)}
-                            selected={l.id === display.active_layout_id}
-                          >{l.name}{l.id === display.active_layout_id ? " (active)" : ""}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span style="color:#999; font-size:0.85rem">No attached layouts</span>
-                    )}
-                    <button
-                      type="submit"
-                      class="btn btn-sm"
-                      disabled={layouts.length === 0}
-                    >Switch</button>
-                  </form>
-                )).join("")}
-              </div>
             </div>
           ) : null}
 
@@ -2707,25 +2739,10 @@ export function KioskEditPage(props: KioskEditProps) {
         {/* Associated displays */}
         <div class="card" style="margin-bottom:1.5rem">
           <h2 style="margin:0 0 1rem; font-size:1.1rem">Displays</h2>
-          {props.displays && props.displays.length > 0 ? (
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Name</th><th>Resolution</th><th>Index</th><th>Power</th></tr></thead>
-                <tbody>
-                  {props.displays.map((d) => (
-                    <tr>
-                      <td><a href={`/admin/displays/${d.id}`}><strong>{d.name}</strong></a></td>
-                      <td>{String(d.width_px)}x{String(d.height_px)}</td>
-                      <td>{String(d.index)}</td>
-                      <td>{powerBadge(d.actual_power_state)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p style="color:#999">No displays associated with this kiosk</p>
-          )}
+          <div hx-get={`/admin/kiosks/${k.id}/displays/fragment`}
+            hx-trigger="every 5s [!this.contains(document.activeElement)]" hx-swap="innerHTML">
+            {KioskDisplaysFragment(props.displayLayouts ?? (props.displays ?? []).map((display) => ({ display, layouts: [] })))}
+          </div>
         </div>
 
         {props.firmwareReleases && (
@@ -2738,6 +2755,7 @@ export function KioskEditPage(props: KioskEditProps) {
 
         {(props.kiosk.local_key && props.kiosk.local_port) && KioskLocalPanel({ kiosk: props.kiosk, layouts: localLayouts, cameras: props.localCameras })}
 
+        {SimpleVmsKioskCard({ kiosk: props.kiosk, sources: props.simpleVmsSources ?? [] })}
         {OperatorConsoleCard({ kiosk: props.kiosk })}
 
         <div class="card" style="margin-bottom:1.5rem">
@@ -3257,7 +3275,7 @@ export function renderCellSidebar(
     <div id="layout-cell-sidebar" class="layout-editor-sidebar">
       {renderMiniMap(cells, String(c.id))}
       <h3>Block Configuration</h3>
-      <form class="layout-cell-edit-form" hx-post={cellGetUrl} hx-target="#layout-cell-sidebar" hx-swap="outerHTML">
+      <form class="layout-cell-edit-form" {...{"hx-on::response-error": "var box=this.querySelector('[data-web-actions-error]');if(box){try{box.textContent=JSON.parse(event.detail.xhr.responseText).error}catch(e){box.textContent='Unable to save block'}}"}} hx-post={cellGetUrl} hx-target="#layout-cell-sidebar" hx-swap="outerHTML">
         <div class="form-group">
           <label>Entity</label>
           <select name="entity_id" class="form-input">
@@ -3294,6 +3312,9 @@ export function renderCellSidebar(
         {c.entity_id != null && entityById.get(c.entity_id)?.type === "web" && (
           <div class="form-hint">Authentication is configured on the <a href={`/admin/entities/${c.entity_id}`}>web entity</a>.</div>
         )}
+
+        {c.entity_id != null && ["web", "html", "dashboard", "ablesign"].includes(entityById.get(c.entity_id)?.type ?? "") &&
+          <WebActionsEditor config={c.options?.["web_actions"] as WebActions | undefined} />}
 
         <div class="form-group span-grid">
           <div>
@@ -3681,6 +3702,7 @@ interface DisplayEditPageProps {
   availableLayouts: LayoutType[];
   kioskName?: string | null;
   kiosk?: Pick<Kiosk, "capabilities"> | null;
+  hasDisconnectedSimpleVmsDefault?: boolean;
   error?: string;
   success?: string;
 }
@@ -3738,6 +3760,8 @@ export function renderDisplayLayouts(
                     <button
                       type="button"
                       class="btn btn-sm btn-danger"
+                      disabled={!!l.simple_vms_source_id}
+                      title={l.simple_vms_source_id ? "Managed by the SimpleVMS connection" : "Detach layout"}
                       {...{
                         "hx-post": `/admin/displays/${String(displayId)}/layouts/${String(l.id)}/remove`,
                         "hx-target": target,
@@ -3840,6 +3864,7 @@ export function DisplayEditPage(props: DisplayEditPageProps) {
           <h2 style="margin:0 0 1rem; font-size:1.1rem">Display Info</h2>
           <div style="color:#666; font-size:0.85rem; margin-bottom:1rem">
             <div>Index: {String(d.index)}</div>
+            <div>Connection {displayAvailabilityBadge(d)}</div>
             <div>Resolution: {String(d.width_px)}x{String(d.height_px)} <span style="color:#999">(reported by kiosk)</span></div>
             <div>Power: {powerBadge(d.actual_power_state)} {d.actual_power_state_at ? <span style="color:#999">as of <LocalTime value={d.actual_power_state_at} /></span> : ""}</div>
             {d.kiosk_id && (
@@ -3856,7 +3881,7 @@ export function DisplayEditPage(props: DisplayEditPageProps) {
               );
             })()}
           </div>
-          {props.attachedLayouts.length > 0 && d.kiosk_id ? (
+          {props.attachedLayouts.length > 0 && d.kiosk_id && d.is_enabled ? (
             <div style="margin-bottom:1rem; padding:0.75rem; background:#f9fafb; border-radius:4px">
               <div style="font-size:0.85rem; font-weight:600; margin-bottom:0.5rem">Switch Layout Now</div>
               <form
@@ -3949,6 +3974,10 @@ export function DisplayEditPage(props: DisplayEditPageProps) {
             <button type="submit" class="btn btn-primary">Save</button>
             <a href="/admin/displays" class="btn btn-ghost" style="margin-left:0.5rem">Back</a>
           </form>
+          {props.hasDisconnectedSimpleVmsDefault ? <form method="post" action={`/admin/displays/${d.id}/clear-default`} style="margin-top:1rem">
+            <p>A disconnected SimpleVMS layout will return as the default when its recorder reconnects.</p>
+            <button type="submit" class="btn btn-ghost">Keep no default</button>
+          </form> : null}
         </div>
 
         {/* Layout attachments */}
@@ -5394,7 +5423,7 @@ export function TenantEditPage(props: TenantEditPageProps) {
 
 interface SettingsPageProps {
   layouts?: Array<{ id: string; name: string }>;
-  displayDefaults?: { layoutIds: string[]; defaultLayoutId: string | null };
+  displayDefaults?: { layoutIds: string[]; defaultLayoutId: string | null; autoAssignAll?: true };
   cloudAccounts: any[];
   ablesignAccounts: any[];
   updateSchedule: UpdateSchedule;
@@ -5421,9 +5450,11 @@ export function SettingsPage(props: SettingsPageProps) {
 
       <div class="card" style="margin-bottom:1.5rem">
         <h2>New display layouts</h2>
-        <p>Automatically assign these layouts when a display is created. Existing displays keep their assignments.</p>
+        <p>{props.displayDefaults?.autoAssignAll
+          ? "New demo displays receive all eligible layouts in this tenant."
+          : "Automatically assign these layouts when a display is created. Existing displays keep their assignments."}</p>
         <form method="POST" action="/admin/settings/display-defaults">
-          {(props.layouts ?? []).map(layout => (
+          {props.displayDefaults?.autoAssignAll ? "" : (props.layouts ?? []).map(layout => (
             <label style="display:block;margin-bottom:0.5rem">
               <input type="checkbox" name="layout_ids" value={layout.id} checked={props.displayDefaults?.layoutIds.includes(layout.id) ?? false} /> {layout.name}
             </label>
@@ -5436,7 +5467,7 @@ export function SettingsPage(props: SettingsPageProps) {
               ))}
             </select>
           </label>
-          <p>Choose a default from the layouts selected above.</p>
+          {props.displayDefaults?.autoAssignAll ? "" : <p>Choose a default from the layouts selected above.</p>}
           <button type="submit" class="btn btn-primary btn-sm">Save Display Defaults</button>
         </form>
       </div>

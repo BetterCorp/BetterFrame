@@ -184,6 +184,9 @@ fn complete_demo_exit_at(directory: &std::path::Path, browser: &std::path::Path)
         *latest = ClientState::unpaired(&latest.server_url);
         Ok(())
     })?;
+    let trust = directory.join("trusted-cas.json");
+    if trust.exists() { fs::remove_file(trust).map_err(|error| error.to_string())?; }
+    super::hostname_overrides::clear(directory)?;
     let bundle = directory.join("bundle.json");
     if bundle.exists() { fs::remove_file(bundle).map_err(|error| error.to_string())?; }
     if browser.exists() { fs::remove_dir_all(browser).map_err(|error| error.to_string())?; }
@@ -197,6 +200,21 @@ pub(super) fn load_bundle() -> Option<KioskBundle> {
         .and_then(|()| read_protected_or_plain(&bundle_path()))
         .ok()
         .and_then(|bytes| deserialize_cached_bundle(&bytes))
+}
+
+pub(super) fn load_trusted_cas() -> Result<Vec<crate::bundle::TrustedCa>, String> {
+    crate::trusted_cas::load_cached_assignment(&state_dir().join("trusted-cas.json"),
+        read_protected_or_plain,
+        || {
+            let path = bundle_path();
+            if !path.try_exists().map_err(|error| error.to_string())? { return Ok(Vec::new()); }
+            let bytes = read_protected_or_plain(&path)?;
+            trusted_cas_from_bundle(&bytes)
+        })
+}
+
+pub(super) fn save_trusted_cas(cas: &[crate::bundle::TrustedCa]) -> Result<(), String> {
+    write_protected(&state_dir().join("trusted-cas.json"), &serde_json::to_vec(cas).map_err(|error| error.to_string())?)
 }
 
 pub(super) fn save_bundle(bundle: &KioskBundle) -> Result<(), String> {
@@ -532,12 +550,22 @@ struct LegacyWindowsStream {
     rtsp_uri: String,
 }
 
+fn trusted_cas_from_bundle(bytes: &[u8]) -> Result<Vec<crate::bundle::TrustedCa>, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if let Some(cas) = value.get("trusted_cas") {
+        return serde_json::from_value(cas.clone()).map_err(|error| format!("Decode trusted CAs: {error}"));
+    }
+    deserialize_cached_bundle(bytes).map(|bundle| bundle.trusted_cas).ok_or_else(|| "Decode legacy bundle failed".into())
+}
+
 fn deserialize_cached_bundle(bytes: &[u8]) -> Option<KioskBundle> {
-    serde_json::from_slice(bytes).ok().or_else(|| {
-        serde_json::from_slice::<LegacyWindowsBundle>(bytes)
-            .ok()
-            .map(migrate_legacy_bundle)
-    })
+    let mut bundle = serde_json::from_slice::<KioskBundle>(bytes).ok().or_else(|| {
+        serde_json::from_slice::<LegacyWindowsBundle>(bytes).ok().map(migrate_legacy_bundle)
+    })?;
+    if bundle.displays.is_empty() && bundle.display.is_some() {
+        bundle.displays = bundle.normalized_displays();
+    }
+    Some(bundle)
 }
 
 fn migrate_legacy_bundle(legacy: LegacyWindowsBundle) -> KioskBundle {
@@ -581,6 +609,8 @@ fn migrate_legacy_bundle(legacy: LegacyWindowsBundle) -> KioskBundle {
                             cooling_timeout_seconds: None,
                             fit: "cover".to_string(),
                             smart_url: None,
+                            web_actions: None,
+            web_permissions: None,
                             local_storage: cell.local_storage,
                             input_options: cell.input_options,
                         })
@@ -588,6 +618,8 @@ fn migrate_legacy_bundle(legacy: LegacyWindowsBundle) -> KioskBundle {
                 })
                 .collect();
             crate::bundle::BundleDisplayWithLayouts {
+                native_name: None,
+                physical_index: None,
                 id: display.id,
                 name: display.name,
                 width_px: 0,
@@ -631,6 +663,7 @@ fn migrate_legacy_bundle(legacy: LegacyWindowsBundle) -> KioskBundle {
                 enabled: true,
                 last_seen_at: None,
                 simple_vms_managed: false,
+                simple_vms_http_url: None,
                 recording_config: serde_json::Value::Null,
                 cam_type: "rtsp".to_string(),
                 rtsp_url: streams.first().map(|stream| stream.rtsp_uri.clone()),
@@ -658,12 +691,24 @@ fn migrate_legacy_bundle(legacy: LegacyWindowsBundle) -> KioskBundle {
         cameras,
         gpio_bindings: Vec::new(),
         operator_console: crate::bundle::OperatorConsoleConfig::default(),
+        trusted_cas: Vec::new(),
+        catalog_metadata: Default::default(),
         version: legacy.version,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn single_display_core_cache_is_normalized_but_empty_assignments_stay_empty() {
+        let mut raw=serde_json::json!({"kiosk_id":"desktop","kiosk_name":"Desktop","version":"1","cameras":[],
+            "display":{"id":"display","name":"Screen","width_px":800,"height_px":600,"idle_timeout_seconds":0,"sleep_timeout_seconds":0},"layouts":[]});
+        let legacy=super::deserialize_cached_bundle(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(legacy.displays.len(),1);
+        raw["display"]=serde_json::Value::Null;
+        assert!(super::deserialize_cached_bundle(&serde_json::to_vec(&raw).unwrap()).unwrap().displays.is_empty());
+    }
+
     use super::*;
 
     // Invoked in a separate test process by the race regression below. Normal
@@ -789,6 +834,19 @@ mod tests {
         complete_demo_exit_at(&directory, &browser).unwrap();
         assert_eq!(load_state_file(&state).unwrap().kiosk_key.as_deref(), Some("new-demo-key"));
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn malformed_bundle_trust_never_falls_back_to_an_empty_legacy_assignment() {
+        let legacy = serde_json::json!({ "kiosk_id": "1", "kiosk_name": "Lobby", "version": "7", "displays": [], "cameras": [] });
+        assert!(trusted_cas_from_bundle(&serde_json::to_vec(&legacy).unwrap()).unwrap().is_empty());
+        for malformed in [serde_json::json!(null), serde_json::json!([{"pem": 42, "fingerprint_sha256": "a".repeat(64)}])] {
+            let mut bundle = legacy.clone(); bundle["trusted_cas"] = malformed;
+            assert!(deserialize_cached_bundle(&serde_json::to_vec(&bundle).unwrap()).is_some(), "Fixture must reproduce the permissive legacy fallback");
+            assert!(trusted_cas_from_bundle(&serde_json::to_vec(&bundle).unwrap()).is_err());
+        }
+        let mut empty = legacy; empty["trusted_cas"] = serde_json::json!([]);
+        assert!(trusted_cas_from_bundle(&serde_json::to_vec(&empty).unwrap()).unwrap().is_empty());
     }
 
     #[test]

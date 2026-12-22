@@ -109,15 +109,6 @@ export const PUBLIC_MIGRATIONS: readonly string[] = [
     deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE INDEX deleted_kiosk_keys_prefix ON public.deleted_kiosk_keys(key_prefix)`,
-  // BP owns tenants and human access. This table binds only local resources.
-  `CREATE TABLE public.bp_tenant_bindings (
-    installation_id TEXT NOT NULL,
-    bp_tenant_id TEXT NOT NULL,
-    frame_tenant_id UUID NOT NULL UNIQUE REFERENCES public.tenants(id) ON DELETE RESTRICT,
-    state TEXT NOT NULL DEFAULT 'ready' CHECK (state IN ('provisioning', 'ready', 'suspended', 'archived')),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (installation_id, bp_tenant_id)
-  )`,
 ];
 
 /**
@@ -126,23 +117,6 @@ export const PUBLIC_MIGRATIONS: readonly string[] = [
  *
  * Mirrors the FINAL SQLite schema (after all migrations) with PG-native types.
  */
-const TENANT_WEB_FEATURE_MIGRATIONS: readonly string[] = [
-  `ALTER TABLE entities ADD COLUMN IF NOT EXISTS smart_url_json JSONB`,
-  `UPDATE entities e SET smart_url_json = legacy.config::jsonb
-     FROM (SELECT entity_id, MIN((options->'smart_url')::text) AS config
-             FROM layout_cells
-            WHERE entity_id IS NOT NULL AND options->'smart_url' IS NOT NULL
-              AND options->'smart_url' != 'null'::jsonb
-            GROUP BY entity_id HAVING COUNT(DISTINCT (options->'smart_url')::text) = 1) legacy
-    WHERE e.id = legacy.entity_id AND e.type = 'web' AND e.smart_url_json IS NULL`,
-  `CREATE TABLE overlay_templates (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    html TEXT NOT NULL,
-    sample_data JSONB NOT NULL DEFAULT '{}'
-  )`,
-];
-
 export const TENANT_MIGRATIONS: readonly string[] = [
   // ---- users ---------------------------------------------------------------
   `CREATE TABLE IF NOT EXISTS users (
@@ -1079,50 +1053,124 @@ export const TENANT_MIGRATIONS: readonly string[] = [
   `ALTER TABLE kiosks ADD COLUMN IF NOT EXISTS windows_update_push TEXT`,
   // Authentication belongs to the entity. Only migrate unambiguous legacy
   // block configurations; retain conflicting block options for manual recovery.
-  ...TENANT_WEB_FEATURE_MIGRATIONS,
-  // BP resource ownership is independent of legacy human accounts and permissions.
-  `CREATE TABLE IF NOT EXISTS bp_resource_owners (
-    resource_type TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    owner_issuer TEXT NOT NULL,
-    owner_subject TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (resource_type, resource_id)
+  `ALTER TABLE entities ADD COLUMN IF NOT EXISTS smart_url_json JSONB`,
+  `UPDATE entities e SET smart_url_json = legacy.config::jsonb
+     FROM (SELECT entity_id, MIN((options->'smart_url')::text) AS config
+             FROM layout_cells
+            WHERE entity_id IS NOT NULL AND options->'smart_url' IS NOT NULL
+              AND options->'smart_url' != 'null'::jsonb
+            GROUP BY entity_id HAVING COUNT(DISTINCT (options->'smart_url')::text) = 1) legacy
+    WHERE e.id = legacy.entity_id AND e.type = 'web' AND e.smart_url_json IS NULL`,
+  `CREATE TABLE overlay_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    html TEXT NOT NULL,
+    sample_data JSONB NOT NULL DEFAULT '{}'
   )`,
-  `CREATE INDEX IF NOT EXISTS bp_resource_owners_principal ON bp_resource_owners(owner_issuer, owner_subject, resource_type, resource_id)`,
-  `CREATE OR REPLACE FUNCTION delete_bp_resource_owner() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-      EXECUTE format('DELETE FROM %I.bp_resource_owners WHERE resource_type = $1 AND resource_id = $2', TG_TABLE_SCHEMA)
-        USING TG_TABLE_NAME, OLD.id::text;
-      RETURN OLD;
-    END
-  $$`,
-  ...[
-    "cameras",
-    "camera_devices",
-    "kiosks",
-    "displays",
-    "layouts",
-    "entities",
-    "labels",
-    "ioboxes",
-    "cloud_accounts",
-    "firmware_releases",
-    "os_update_releases",
-    "ablesign_accounts",
-  ].map(
-    (table) =>
-      `DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '${table}'::regclass AND tgname = '${table}_bp_owner_cleanup') THEN
-          CREATE TRIGGER ${table}_bp_owner_cleanup AFTER DELETE ON ${table} FOR EACH ROW EXECUTE FUNCTION delete_bp_resource_owner();
-        END IF;
-      END $$`,
-  ),
-  `CREATE TABLE IF NOT EXISTS bp_owner_bootstraps (migration_id TEXT PRIMARY KEY, owner_issuer TEXT NOT NULL, owner_subject TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
-  // Parallel BP builds already applied ownership at these migration numbers.
-  // Reconcile the skipped master features after all historical BP positions;
-  // every statement is idempotent and preserves already-configured entities.
-  TENANT_WEB_FEATURE_MIGRATIONS.map((sql) =>
-    sql.replace("CREATE TABLE overlay_templates", "CREATE TABLE IF NOT EXISTS overlay_templates"),
-  ).join(";\n"),
+  // Append-only migrations: certificate library and assignments stay tenant-local.
+  `CREATE TABLE trusted_cas (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    pem TEXT NOT NULL,
+    fingerprint_sha256 TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,
+    not_before TEXT NOT NULL,
+    not_after TEXT NOT NULL
+  )`,
+  `CREATE TABLE kiosk_trusted_cas (
+    kiosk_id TEXT NOT NULL REFERENCES kiosks(id) ON DELETE CASCADE,
+    ca_id TEXT NOT NULL REFERENCES trusted_cas(id) ON DELETE CASCADE,
+    PRIMARY KEY(kiosk_id, ca_id)
+  )`,
+  `CREATE TABLE kiosk_trust_status (
+    kiosk_id TEXT PRIMARY KEY REFERENCES kiosks(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    state TEXT NOT NULL,
+    message TEXT NOT NULL,
+    reported_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `ALTER TABLE camera_devices DROP CONSTRAINT IF EXISTS camera_devices_type_check`,
+  `ALTER TABLE camera_devices ADD CONSTRAINT camera_devices_type_check CHECK(type IN ('onvif', 'simplevms'))`,
+  `CREATE TABLE simple_vms_sources (
+    id TEXT PRIMARY KEY, instance_id TEXT NOT NULL UNIQUE,
+    device_id TEXT NOT NULL UNIQUE REFERENCES camera_devices(id) ON DELETE RESTRICT,
+    owner_kiosk_id TEXT NOT NULL UNIQUE REFERENCES kiosks(id) ON DELETE RESTRICT,
+    enabled BOOLEAN NOT NULL DEFAULT true, auto_sync BOOLEAN NOT NULL DEFAULT true,
+    local_address TEXT NOT NULL, external_address TEXT,
+    local_http_address TEXT, external_http_address TEXT,
+    viewer_username TEXT NOT NULL, viewer_password_encrypted TEXT NOT NULL, ingest_key_hash TEXT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 0, last_sync_at TIMESTAMPTZ
+  )`,
+  `CREATE TABLE simple_vms_linked_kiosks (
+    source_id TEXT NOT NULL REFERENCES simple_vms_sources(id) ON DELETE CASCADE,
+    kiosk_id TEXT NOT NULL REFERENCES kiosks(id) ON DELETE CASCADE, PRIMARY KEY(source_id, kiosk_id)
+  )`,
+  `CREATE TABLE simple_vms_cameras (
+    source_id TEXT NOT NULL REFERENCES simple_vms_sources(id) ON DELETE CASCADE,
+    external_id TEXT NOT NULL, camera_id TEXT NOT NULL UNIQUE REFERENCES cameras(id) ON DELETE CASCADE,
+    PRIMARY KEY(source_id, external_id)
+  )`,
+  `CREATE TABLE simple_vms_groups (
+    source_id TEXT NOT NULL REFERENCES simple_vms_sources(id) ON DELETE CASCADE,
+    external_id TEXT NOT NULL, layout_id TEXT UNIQUE REFERENCES layouts(id) ON DELETE SET NULL,
+    PRIMARY KEY(source_id, external_id)
+  )`,
+  // Each kiosk can have its own localhost recorder; ONVIF endpoints retain global uniqueness.
+  `DROP INDEX IF EXISTS idx_camera_devices_endpoint`,
+  `CREATE UNIQUE INDEX idx_camera_devices_endpoint ON camera_devices(host, port) WHERE type = 'onvif'`,
+  `CREATE TABLE simple_vms_display_defaults (
+    display_id TEXT PRIMARY KEY REFERENCES displays(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES simple_vms_sources(id) ON DELETE CASCADE,
+    layout_id TEXT NOT NULL REFERENCES layouts(id) ON DELETE CASCADE
+  )`,
+
+  `ALTER TABLE entities ADD COLUMN IF NOT EXISTS web_permissions_json JSONB NOT NULL DEFAULT '{}'`,
+
+  `ALTER TABLE simple_vms_sources ALTER COLUMN owner_kiosk_id DROP NOT NULL`,
+  `ALTER TABLE simple_vms_linked_kiosks ADD COLUMN use_local_address BOOLEAN NOT NULL DEFAULT false`,
+  // Recorders belong to the tenant; kiosk enrollment is an independent association.
+  `INSERT INTO simple_vms_linked_kiosks(source_id, kiosk_id, use_local_address)
+    SELECT id, owner_kiosk_id, true FROM simple_vms_sources WHERE owner_kiosk_id IS NOT NULL
+    ON CONFLICT(source_id, kiosk_id) DO UPDATE SET use_local_address = true`,
+  `UPDATE simple_vms_sources SET owner_kiosk_id = NULL`,
+  `CREATE TABLE simple_vms_pairings (
+    code_hash TEXT PRIMARY KEY, challenge TEXT NOT NULL, instance_id TEXT NOT NULL,
+    grant_encrypted TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+    claimed_at TIMESTAMPTZ
+  )`,
+  `ALTER TABLE simple_vms_pairings ADD COLUMN activation_key_hash TEXT UNIQUE`,
+  `ALTER TABLE simple_vms_pairings ADD COLUMN previous_key_hash TEXT`,
+  `ALTER TABLE simple_vms_pairings ADD COLUMN activated_at TIMESTAMPTZ`,
+
+  // Generated group layouts preserve the full camera frame, including existing layouts.
+  `UPDATE layout_cells SET fit = 'contain'
+    WHERE fit <> 'contain' AND layout_id IN (SELECT layout_id FROM simple_vms_groups)`,
+
+  // Device connector identity is independent of user-editable display titles.
+  `ALTER TABLE displays ADD COLUMN IF NOT EXISTS native_name TEXT`,
+  `ALTER TABLE displays ADD COLUMN IF NOT EXISTS is_available BOOLEAN`,
+
+  `CREATE TABLE hostname_overrides (
+    hostname TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('default', 'ip', 'alias')),
+    value TEXT,
+    CHECK ((kind = 'default') = (value IS NULL))
+  )`,
+  `CREATE TABLE kiosk_hostname_overrides (
+    kiosk_id TEXT NOT NULL REFERENCES kiosks(id) ON DELETE CASCADE,
+    hostname TEXT NOT NULL REFERENCES hostname_overrides(hostname) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('default', 'ip', 'alias')),
+    value TEXT,
+    CHECK ((kind = 'default') = (value IS NULL)),
+    PRIMARY KEY (kiosk_id, hostname)
+  )`,
+  `CREATE TABLE kiosk_hostname_status (
+    kiosk_id TEXT PRIMARY KEY REFERENCES kiosks(id) ON DELETE CASCADE,
+    key_hash TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'applied', 'error')),
+    message TEXT NOT NULL,
+    reported_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+
 ];

@@ -59,6 +59,9 @@ export async function changePower(
           tenant_name: tenant.name,
         },
       );
+    await deps.repo.recordBpActivity( "display.power.changed", kind, id, {
+      kioskId, displayId: result.displayIds[0], state,
+    });
     await bpAudit(deps, ctx, `frame.${kind}.power.${state}`, id);
   });
 }
@@ -108,5 +111,8 @@ export async function switchLayout(
       },
       { tenant_id: tenant.id, tenant_slug: tenant.slug, tenant_name: tenant.name },
     );
+  await deps.repo.recordBpActivity( "layout.changed", "displays", displayId, {
+    displayId, kioskId: display.kiosk_id, layoutId,
+  });
   await bpAudit(deps, ctx, "frame.displays.layout", displayId);
 }

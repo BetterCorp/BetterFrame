@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070d17">
+  <title>Wall layout demo — BetterFrame</title>
+  <meta name="description" content="Switch between BetterFrame layouts with simulated port cameras, a local website, a dashboard, HTML and digital signage.">
+  <link rel="icon" href="assets/mark.svg?v=2">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="site.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body class="demo-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <header></header>
+  <main id="main" class="wrap demo">
+    <div class="demo-toolbar">
+      <h1>Wall layouts</h1>
+      <div class="switcher" role="group" aria-label="Switch wall layout">
+        <button data-layout="mixed" aria-pressed="true"><i data-icon="grid"></i>Operations</button>
+        <button data-layout="focus" aria-pressed="false"><i data-icon="focus"></i>Gate desk</button>
+        <button data-layout="dispatch" aria-pressed="false"><i data-icon="mixed"></i>Dispatch</button>
+        <button data-layout="grid" aria-pressed="false"><i data-icon="camera"></i>Cameras</button>
+      </div>
+    </div>
+    <div class="demo-caption">
+      <p><strong>Simulation</strong> Synthetic video, stills and data. No live cameras.</p>
+      <button id="motion" type="button">Pause motion</button>
+    </div>
+    <div class="display" role="group" aria-label="Sample BetterFrame display"></div>
+    <div class="explanation" aria-live="polite" aria-atomic="true">
+      <h2 id="preset"></h2>
+      <p id="description"></p>
+    </div>
+    <noscript>Enable JavaScript to switch wall layouts.</noscript>
+
+    <template id="weather">
+      <section class="conditions" aria-label="HTML panel showing simulated harbour weather">
+        <div>Harbour weather</div>
+        <strong><svg viewBox="0 0 52 52" width="48" height="48" aria-hidden="true">
+          <circle cx="32" cy="18" r="11" fill="#ffca59"/>
+          <path fill="#d6e8ff" d="M12 43a10 10 0 0 1-1-20 13 13 0 0 1 25 2 9 9 0 1 1 1 18Z"/>
+        </svg>21°C</strong>
+        <div>Wind SW · 12 kn</div>
+      </section>
+    </template>
+    <template id="board">
+      <section class="metrics" aria-label="Synthetic shift dashboard">
+        <div class="board-title">Terminal throughput <span>Shift B</span></div>
+        <div class="totals">
+          <div><small>Containers</small><b data-total>416</b></div>
+          <div><small>Gate wait</small><b>8 <em>min</em></b></div>
+          <div><small>Active bays</small><b>6<em> / 8</em></b></div>
+        </div>
+        <svg class="chart" role="img" aria-label="Containers handled each hour since 11:00" viewBox="0 0 480 78" preserveAspectRatio="none">
+          <path d="M0 1H480M0 39H480M0 77H480" stroke="#304058" stroke-dasharray="4 4"/>
+          <g fill="#4a93fc"></g>
+        </svg>
+        <div class="hours"><span>11:00</span><span>13:00</span><span>15:00</span><span>17:00</span><span>19:00</span></div>
+      </section>
+    </template>
+  </main>
+  <footer></footer>
+</body>
+</html>

@@ -11,8 +11,11 @@
  * the internal player API for headless screen registration.
  */
 
+import { randomBytes } from "node:crypto";
+
 const API_BASE = "https://api.ablesign.tv/api/v1";
 const PLAYER_API = "https://api.ablesign.tv/api";
+const PLAYER_URL = "https://player.ablesign.tv/";
 
 // ---- Interfaces ---------------------------------------------------------------
 
@@ -47,7 +50,7 @@ export interface AbleSignPlaylist {
 
 export interface AbleSignRegistration {
   id: number;
-  code: number;
+  code: string | number;
   screenId: number;
 }
 
@@ -340,18 +343,53 @@ export async function updatePlaylistItem(
   await apiFetch("PATCH", `/screens/${screenId}/playlist_items/${itemId}`, opts, patch);
 }
 
-/**
- * Initiate headless screen registration via the player's internal API.
- * No auth required — mimics what player.ablesign.tv does on load.
- */
-export async function initiatePlayerRegistration(): Promise<AbleSignRegistration> {
+/** Read the literals used by the hosted player without evaluating its bundle. */
+async function getPlayerVersion(): Promise<{ code: string; name: string }> {
+  const page = await fetch(PLAYER_URL, {
+    cache: "no-cache", redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  if (!page.ok) throw new Error("AbleSign player page: HTTP " + page.status);
+  const html = await page.text();
+  const source = html.match(/<script\b(?=[^>]*\btype=["']module["'])(?=[^>]*\bsrc=["']([^"']+)["'])[^>]*>/i)?.[1];
+  if (!source) throw new Error("AbleSign player bundle URL was not found");
+  const asset = new URL(source, PLAYER_URL);
+  if (asset.origin !== new URL(PLAYER_URL).origin || !/^\/assets\/[^/]+\.js$/.test(asset.pathname)) {
+    throw new Error("AbleSign player bundle URL was unexpected");
+  }
+  const response = await fetch(asset, { redirect: "error", signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error("AbleSign player bundle: HTTP " + response.status);
+  const bundle = await response.text();
+
+  const value = (reference: string | undefined) => {
+    if (!reference) return undefined;
+    if (/^["']/.test(reference)) return reference.slice(1, -1);
+    if (/^\d+$/.test(reference)) return reference;
+    const identifier = reference.replace(/\$/g, "\\$");
+    return bundle.match(new RegExp("(?:^|[;,\\s])" + identifier + "\\s*=\\s*(?:[\"']([\\d.]+)[\"']|(\\d+))\\s*(?=[,;])"))
+      ?.slice(1).find(Boolean);
+  };
+  const header = value(bundle.match(/["']x-app-version["']\s*:\s*(["'][\d.]+["']|[\w$]+)/)?.[1]);
+  const code = value(bundle.match(/\bsoftwareVersionCode\s*:\s*(["'][\d.]+["']|[\w$]+)/)?.[1]);
+  const name = value(bundle.match(/\bsoftwareVersionName\s*:\s*(["'][\d.]+["']|[\w$]+)/)?.[1]);
+  if (!code || !/^\d+$/.test(code) || header !== code || !name || !/^\d+(?:\.\d+)+$/.test(name)) {
+    throw new Error("Could not verify the current AbleSign web player version");
+  }
+  return { code, name };
+}
+
+async function initiatePlayerRegistration(
+  version: Awaited<ReturnType<typeof getPlayerVersion>>, pairingSecret: string,
+): Promise<AbleSignRegistration> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 10000);
   try {
     const resp = await fetch(`${PLAYER_API}/screens/registration`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-app-version": "46" },
-      body: JSON.stringify({ platformType: "Web", softwareVersionCode: 46 }),
+      headers: { "Content-Type": "application/json", "x-app-version": version.code },
+      body: JSON.stringify({
+        platformType: "Web", softwareVersionCode: version.code, softwareVersionName: version.name,
+        manufacturer: "AbleSign", model: "BetterFrame", pairingSecret,
+      }),
       signal: ctrl.signal,
     });
     if (!resp.ok) throw new Error(`registration init: HTTP ${resp.status}`);
@@ -364,13 +402,15 @@ export async function initiatePlayerRegistration(): Promise<AbleSignRegistration
 /**
  * Poll for registration completion. Returns screenId when paired, -1 while pending.
  */
-export async function pollRegistration(code: number): Promise<{ screenId: number; screenToken?: string }> {
+async function pollRegistration(
+  code: string, version: string, pairingSecret: string,
+): Promise<{ screenId: number; screenToken?: string }> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 10000);
   try {
     const resp = await fetch(`${PLAYER_API}/screens/registration/${code}`, {
       method: "GET",
-      headers: { "Accept": "application/json", "x-app-version": "46" },
+      headers: { "Accept": "application/json", "x-app-version": version, "X-Pairing-Secret": pairingSecret },
       signal: ctrl.signal,
     });
     if (!resp.ok) throw new Error(`registration poll: HTTP ${resp.status}`);
@@ -394,37 +434,34 @@ export async function headlessPairScreen(
   opts: ApiOpts,
   title: string,
   orientation: string = "landscape",
-): Promise<{ screenId: string; screenToken?: string; title: string; orientation: string; registrationCode: number }> {
-  // 1. Initiate player-side registration → get code
-  const reg = await initiatePlayerRegistration();
+): Promise<{ screenId: string; screenToken: string; title: string; orientation: string }> {
+  const version = await getPlayerVersion();
+  const pairingSecret = randomBytes(32).toString("hex");
+  const reg = await initiatePlayerRegistration(version, pairingSecret);
+  const code = String(reg.code).padStart(6, "0");
+  if (!/^\d{6}$/.test(code)) throw new Error("AbleSign returned an invalid player registration code");
 
   // 2. Pair via admin API — consumes the code
-  const screen = await registerScreen(opts, String(reg.code), title, orientation);
+  const screen = await registerScreen(opts, code, title, orientation);
 
   // 3. Poll registration endpoint with retries to get screenId + token.
   // The admin API pairing is async — token may not be ready immediately.
-  let screenId = screen?.id ? String(screen.id) : undefined;
-  let screenToken: string | undefined;
-
   for (let attempt = 0; attempt < 5; attempt++) {
     await new Promise((r) => setTimeout(r, 1500));
     try {
-      const poll = await pollRegistration(reg.code);
-      if (poll.screenId > 0) {
-        screenId = String(poll.screenId);
-        screenToken = poll.screenToken;
-        break;
+      const poll = await pollRegistration(code, version.code, pairingSecret);
+      if (poll.screenId > 0 && poll.screenToken) {
+        return {
+          screenId: String(poll.screenId),
+          screenToken: poll.screenToken,
+          title: screen?.title || title,
+          orientation: screen?.orientation || orientation,
+        };
       }
     } catch { /* retry */ }
   }
 
-  return {
-    screenId: screenId ?? String(reg.code),
-    screenToken,
-    title: screen?.title || title,
-    orientation: screen?.orientation || orientation,
-    registrationCode: reg.code,
-  };
+  throw new Error("AbleSign registered the screen but did not return its player token (screen " + screen.id + ")");
 }
 
 export async function testApiKey(apiKey: string, workspaceId?: string): Promise<{ ok: boolean; error?: string }> {

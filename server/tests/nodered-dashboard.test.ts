@@ -19,7 +19,7 @@ test("dashboard catalog uses authenticated tenant UUID endpoint and surfaces dis
       assert.equal(new Headers(options.headers).get("authorization"), `Bearer ${process.env["BF_NODERED_MANAGER_SECRET"]}`);
       return failure ? new Response(null, { status: 503 }) : Response.json([page]);
     }) as typeof fetch;
-    const bridge = initNoderedBridge({ baseUrl: "http://manager" }, { info() {}, warn() {} });
+    const bridge = initNoderedBridge({ baseUrl: "http://manager", enabled: true }, { info() {}, warn() {} });
     assert.deepEqual(await bridge.listDashboards("tenant-id"), [page]);
     failure = true;
     await assert.rejects(bridge.listDashboards("tenant-id"), /503/);
@@ -41,6 +41,7 @@ test("proxy auth checks return HTTP statuses and bind admin sessions to the auth
     repo: {
       adapter: { dialect: () => "postgres", withSearchPath: async (_schema: string, fn: () => unknown) => fn() },
       getTenantBySlug: async (slug: string) => slug === "a" ? tenant : defaultTenant,
+      getSetupExtra: async () => null,
       isSetupComplete: async () => true,
       getUserByUsername: async () => null,
     },

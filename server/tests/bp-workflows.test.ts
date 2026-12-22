@@ -19,6 +19,7 @@ function fixture(
     sandboxMode: mode === "sandbox",
     bpTenant: { id: "frame-tenant", slug: "tenant-slug", name: "Tenant name" },
     repo: {
+      recordBpActivity: async () => { order.push("automation"); },
       getDisplayById: async () => ({
         id: "display",
         kiosk_id: mode === "unassigned" ? null : "kiosk",
@@ -71,7 +72,7 @@ test("BP layout delivery forwards the tenant-scoped Node-RED event without kiosk
       { tenant_id: "frame-tenant", tenant_slug: "tenant-slug", tenant_name: "Tenant name" },
     ],
   ]);
-  assert.deepEqual(f.order, ["dispatch", "notification", "audit"]);
+  assert.deepEqual(f.order, ["dispatch", "notification", "automation", "audit"]);
 });
 test("BP layout rejection never emits a Node-RED change notification", async (t) => {
   const original = getCoordinator();

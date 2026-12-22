@@ -61,7 +61,7 @@ class PublishingTests(unittest.TestCase):
                 return {}
         plan=publish.release_plan('1.2.3','stable')
         api=API();publish.publish(api,plan,Path('bundle'),{'versionCode':123,'aabSha256':'abc'},[])
-        self.assertEqual(api.calls[-1][1],'/edits/edit:commit')
+        self.assertEqual(api.calls[-2:], [('POST', '/edits/edit:validate', None), ('POST', '/edits/edit:commit', None)])
         self.assertEqual(next(data for method,path,data in api.calls if method=='PUT')['track'],'production')
         api=API(True)
         with self.assertRaises(RuntimeError):publish.publish(api,plan,Path('bundle'),{'versionCode':123,'aabSha256':'abc'},[])

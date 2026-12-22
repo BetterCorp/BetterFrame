@@ -8,14 +8,15 @@ restore their keys over a current deployment.
 Install `age` on the deployment host. Run as root (to preserve container file
 ownership) from the directory and Compose project
 used for the deployment (set `COMPOSE_FILE=docker-compose.coolify.yml` when
-appropriate):
+appropriate; for legacy hosting include the override, for example
+`COMPOSE_FILE=compose.yaml:compose.nodered.yaml`):
 
 ```sh
 bash deploy/scripts/backup-stack.sh /secure/backups/betterframe.tar.age
 ```
 
-The command briefly stops server and Node-RED, obtains a PostgreSQL custom-format
-dump, copies the server data/key volume and all Node-RED manager/tenant data,
+The command briefly stops the server and any configured Node-RED service, obtains a PostgreSQL custom-format
+dump, copies the server data/key/BP queue volume and optional Node-RED manager/tenant data,
 restarts previously running services, and encrypts the archive with age. The
 passphrase is entered into age's terminal prompt. Store it separately. Free
 space must accommodate both the unencrypted staging copy and encrypted output;
@@ -54,7 +55,7 @@ system credential need a coordinated backup of that same credential.
    docker compose exec -T postgres sh -c 'exec pg_restore --exit-on-error --single-transaction --no-owner --username="$POSTGRES_USER" --dbname="${POSTGRES_DB:-$POSTGRES_USER}"' < recovery/files/postgres.dump
    ```
 
-4. Create the server and Node-RED containers without starting them. Copy
+4. Create the server and any configured Node-RED containers without starting them. Copy
    `server-data/.` to the server's `/var/lib/betterframe/`, and `nodered-data/.`
    to Node-RED's `/data/` on those new containers using `docker cp -a`. Preserve original numeric
    ownership and permissions, particularly each Node-RED tenant UID/GID and

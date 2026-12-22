@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the pi-gen chroot. Installs the BetterFrame kiosk binary +
-# systemd unit + cage PAM + plymouth theme. Mirrors setup-pi-kiosk.sh but
+# systemd unit + kiosk PAM + plymouth theme. Mirrors setup-pi-kiosk.sh but
 # baked into the image so first boot is fully provisioned.
 set -euo pipefail
 
@@ -35,20 +35,14 @@ systemctl disable tailscaled.service 2>/dev/null || true
 # --- Binary ---
 install -d -o bfkiosk -g bfkiosk -m 755 /opt/betterframe/kiosk
 install -m 755 /tmp/bf-files/betterframe-kiosk /opt/betterframe/kiosk/betterframe-kiosk
-MEDIAMTX_VERSION="$(cat /tmp/bf-files/mediamtx.version)"
-MEDIAMTX_ARCHIVE="mediamtx_v${MEDIAMTX_VERSION}_linux_arm64.tar.gz"
-curl -fsSLO "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/${MEDIAMTX_ARCHIVE}"
-curl -fsSLO "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/checksums.sha256"
-grep -F "${MEDIAMTX_ARCHIVE}" checksums.sha256 | sha256sum -c -
-tar -xzf "${MEDIAMTX_ARCHIVE}" mediamtx
-install -d -m 755 /opt/betterframe/mediamtx
-install -m 755 mediamtx /opt/betterframe/mediamtx/mediamtx
-rm -f mediamtx "${MEDIAMTX_ARCHIVE}" checksums.sha256
 # State dir for firmware marker file (rollback script reads this)
 install -d -o bfkiosk -g bfkiosk -m 755 /var/lib/betterframe/kiosk
 install -d -o bfkiosk -g bfkiosk -m 750 /var/lib/betterframe/recordings
 
 # --- Systemd unit + PAM + rollback hook ---
+install -m 755 /tmp/bf-files/betterframe-trusted-cas.py /usr/local/sbin/betterframe-trusted-cas.py
+install -m 644 /tmp/bf-files/betterframe-trusted-cas.service /tmp/bf-files/betterframe-trusted-cas.path /tmp/bf-files/betterframe-trusted-cas.timer /etc/systemd/system/
+systemctl enable betterframe-trusted-cas.service betterframe-trusted-cas.path betterframe-trusted-cas.timer
 install -m 644 /tmp/bf-files/betterframe-kiosk.service /etc/systemd/system/betterframe-kiosk.service
 install -m 644 /tmp/bf-files/betterframe-log-upload.service /etc/systemd/system/betterframe-log-upload.service
 install -d -m 755 /etc/systemd/journald.conf.d /var/log/journal
@@ -58,10 +52,9 @@ install -d -m 755 /etc/systemd/system/systemd-journal-flush.service.d
 install -m 644 /tmp/bf-files/flush-storage.conf /etc/systemd/system/systemd-journal-flush.service.d/betterframe.conf
 systemctl enable var-log-journal.mount betterframe-log-upload.service
 
-install -m 644 /tmp/bf-files/betterframe-mediamtx.service /etc/systemd/system/betterframe-mediamtx.service
 install -d -m 755 /etc/betterframe
-install -m 644 /tmp/bf-files/mediamtx.yml /etc/betterframe/mediamtx.yml
-install -m 644 /tmp/bf-files/cage.pam                  /etc/pam.d/cage
+install -m 644 /tmp/bf-files/betterframe-kiosk.pam /etc/pam.d/betterframe-kiosk
+install -D -m 644 /tmp/bf-files/betterframe-sway.conf /etc/sway/betterframe.conf
 install -m 755 /tmp/bf-files/betterframe-firmware-rollback.sh \
   /usr/local/sbin/betterframe-firmware-rollback.sh
 install -m 644 /tmp/bf-files/betterframe-rauc-mark-good.service \
@@ -161,7 +154,7 @@ install -m 644 /tmp/bf-files/logo.png             /usr/share/plymouth/themes/bet
 plymouth-set-default-theme betterframe || true
 
 # --- Invisible cursor theme ---
-# cage/wlroots renders a stale cursor even when input devices are blocked.
+# wlroots renders a stale cursor even when input devices are blocked.
 # XCURSOR_SIZE=1 doesn't reliably hide it on Pi 5 GPU. A transparent
 # cursor theme is the nuclear fix — every cursor shape is a 1x1 transparent
 # pixel so there's literally nothing to render.
@@ -197,7 +190,7 @@ for name in ['default','left_ptr','arrow','watch','hand2','text','xterm',
 # Set as system default cursor theme
 update-alternatives --install /usr/share/icons/default/index.theme x-cursor-theme \
   /usr/share/icons/betterframe-empty/cursor.theme 100 2>/dev/null || true
-# Per-user cursor config for bfkiosk (cage reads user's icon theme)
+# Per-user cursor config for bfkiosk
 install -d -o bfkiosk -g bfkiosk -m 755 /home/bfkiosk/.icons/default
 cat > /home/bfkiosk/.icons/default/index.theme <<'CURSOR'
 [Icon Theme]
@@ -217,7 +210,6 @@ systemctl enable systemd-timesyncd 2>/dev/null || true
 # --- Enable services, disable noise ---
 systemctl enable seatd
 systemctl enable betterframe-kiosk.service
-systemctl enable betterframe-mediamtx.service
 systemctl enable betterframe-rauc-mark-good.service
 systemctl enable betterframe-expand-data.service
 systemctl enable rauc.service 2>/dev/null || true
@@ -290,13 +282,13 @@ printf 'BetterFrame Kiosk\n\n' > /etc/issue
 rm -f /etc/update-motd.d/* 2>/dev/null || true
 
 # Remove desktop packages that could show setup wizards. Be specific —
-# wildcard 'lx*' kills libwlroots which removes cage (our compositor).
+# wildcard 'lx*' can remove libwlroots, which Sway depends on.
 apt-get -y purge piwiz userconf-pi rpi-first-boot-wizard pi-greeter \
   rpd-plym-splash lightdm gdm3 sddm desktop-base \
   raspberrypi-ui-mods lxde lxde-core lxpanel lxsession lxterminal \
   labwc wayfire 2>/dev/null || true
-# Mark cage as manually installed so autoremove won't touch it.
-apt-mark manual cage 2>/dev/null || true
+# Mark Sway as manually installed before autoremove.
+apt-mark manual sway 2>/dev/null || true
 apt-get -y autoremove 2>/dev/null || true
 
 # Force multi-user via kernel cmdline (overrides any default target)

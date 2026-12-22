@@ -25,8 +25,11 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.BF_BACKUP_TEST_LOG, JSON.stringify(args) + "\\n");
 if (args[0] === "inspect") {
   process.stdout.write(args.at(-1) === "server-id" ? "true\\n" : "false\\n");
+} else if (args[0] === "compose" && args[1] === "config") {
+  process.stdout.write(["no-nodered","orphan-nodered"].includes(process.env.BF_BACKUP_TEST_FAILURE) ? "server\\npostgres\\nangie\\n" : "server\\npostgres\\nangie\\nnodered\\n");
 } else if (args[0] === "compose" && args[1] === "ps") {
-  process.stdout.write(args.at(-1) + "-id\\n");
+  if (args.includes("--services")) process.stdout.write(process.env.BF_BACKUP_TEST_FAILURE === "no-nodered" ? "server\\npostgres\\n" : "server\\npostgres\\nnodered\\n");
+  else process.stdout.write(args.at(-1) + "-id\\n");
 } else if (args[0] === "compose" && args[1] === "exec") {
   if (process.env.BF_BACKUP_TEST_FAILURE === "dump") process.exit(17);
   process.stdout.write("test PostgreSQL dump\\n");
@@ -95,4 +98,24 @@ test("stack backup preserves an existing output before touching containers", asy
     await assert.rejects(readFile(log), { code: "ENOENT" });
     assert.deepEqual(await readdir(stagingRoot), []);
   });
+});
+
+test("stack backup works without a Node-RED service and does not request its container", async () => {
+  await backupHarness("no-nodered", async ({output,log,invoke}) => {
+    const result=invoke();assert.equal(result.status,0,String(result.stderr));
+    const calls=(await readFile(log,"utf8")).trim().split("\n").map(line=>JSON.parse(line) as string[]);
+    assert.ok(calls.every(args=>!args.includes("nodered")));
+    const archive=spawnSync("tar",["-tf",output],{encoding:"utf8"});
+    assert.match(archive.stdout,/server-data\/secret.key/);
+    assert.doesNotMatch(archive.stdout,/manager-state/);
+  });
+});
+
+test("stack backup refuses an orphaned legacy Node-RED service before stopping or copying",async()=>{
+ await backupHarness("orphan-nodered",async({log,invoke,output})=>{
+  const result=invoke();assert.notEqual(result.status,0);assert.match(String(result.stderr),/set COMPOSE_FILE/);
+  const calls=(await readFile(log,"utf8")).trim().split("\n").map(line=>JSON.parse(line) as string[]);
+  assert.ok(calls.every(args=>args[0]!=="cp"&&!(args[0]==="compose"&&["stop","exec"].includes(args[1]!))));
+  await assert.rejects(readFile(output),{code:"ENOENT"});
+ });
 });

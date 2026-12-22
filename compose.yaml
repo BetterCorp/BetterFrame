@@ -13,15 +13,16 @@ services:
       BF_PG_DB: ${BF_PG_DB:-betterframe}
       BF_PG_USER: ${BF_PG_USER:-betterframe}
       BF_PG_PASSWORD: ${BF_PG_PASSWORD:?set BF_PG_PASSWORD}
-      BF_NODERED_URL: http://nodered:1880
+      BF_NODERED_ENABLED: "false"
       BF_BP_ENABLED: ${BF_BP_ENABLED:-false}
       BF_BP_CONTROL_PLANE_URL: ${BF_BP_CONTROL_PLANE_URL:-}
-      BF_BP_HOST: ${BF_BP_HOST:-127.0.0.1}
+      BF_BP_HOST: ${BF_BP_HOST:-0.0.0.0}
       BF_BP_INSTALLATION_ID: ${BF_BP_INSTALLATION_ID:-betterportal}
       BF_ENABLE_DEMO_TENANT: ${BF_ENABLE_DEMO_TENANT:-false}
+      BF_DEMO_TENANT_SLUG: ${BF_DEMO_TENANT_SLUG:-}
+      BF_DEMO_DEFAULT_LAYOUT: ${BF_DEMO_DEFAULT_LAYOUT:-}
       BF_SELF_URL: http://server:18080
       BF_CLIENT_FIRMWARE_PUBLIC_KEY: ${BF_CLIENT_FIRMWARE_PUBLIC_KEY:-}
-      BF_NODERED_MANAGER_SECRET: ${BF_NODERED_MANAGER_SECRET:?set BF_NODERED_MANAGER_SECRET to at least 32 characters}
     volumes:
       - betterframe-data:/var/lib/betterframe
     depends_on:
@@ -36,27 +37,7 @@ services:
     restart: unless-stopped
     ports:
       - "${BF_HTTP_PORT:-80}:80"
-    depends_on: [server, nodered]
-    networks: [betterframe]
-
-  nodered:
-    build:
-      context: .
-      dockerfile: deploy/docker/Dockerfile.nodered
-    restart: unless-stopped
-    environment:
-      TZ: ${TZ:-UTC}
-      BF_NODERED_MANAGER_SECRET: ${BF_NODERED_MANAGER_SECRET:?set BF_NODERED_MANAGER_SECRET to at least 32 characters}
-      BF_NODERED_MAX_TENANTS: "50"
-      BF_NODERED_TENANT_MEMORY_MB: ${BF_NODERED_TENANT_MEMORY_MB:-256}
-    volumes:
-      - nrdata:/data
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:1880/healthz || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 90s
+    depends_on: [server]
     networks: [betterframe]
 
   postgres:
@@ -77,7 +58,6 @@ services:
 
 volumes:
   betterframe-data:
-  nrdata:
   pgdata:
 
 networks:

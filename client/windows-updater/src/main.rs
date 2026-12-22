@@ -4,6 +4,8 @@ mod platform;
 #[cfg(windows)]
 mod worker;
 #[cfg(windows)]
+mod trust;
+#[cfg(windows)]
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     let result = match args.get(1).map(String::as_str) {

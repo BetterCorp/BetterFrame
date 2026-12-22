@@ -35,6 +35,13 @@ def render():
                 paths = ['/admin/backup/download', '/admin/backup/restore']
             elif content[call.end():].startswith('`/api/displays/:id/${path}`,') and content[:call.start()].rstrip().endswith('for (const [path, type] of [["clear", "operator-clear"], ["restore", "operator-restore"]] as const) {'):
                 paths = ['/api/displays/:id/clear', '/api/displays/:id/restore']
+            elif content[call.end():].startswith('`/admin/kiosks/:id/simple-vms/${operation}`,') and content[:call.start()].rstrip().endswith('for (const operation of ["link", "unlink"] as const)'):
+                paths = ['/admin/kiosks/:id/simple-vms/link', '/admin/kiosks/:id/simple-vms/unlink']
+            elif source.name == 'routes-hostname-overrides.ts' and 'const path = "/admin/hostname-overrides";' in content:
+                expression = re.match(r"\s*path(?:\s*\+\s*([\"'])([^\"']+)\1)?\s*,", content[call.end():])
+                if not expression:
+                    raise ValueError(f'Unrecognized hostname route expression: {source}:{line}')
+                paths = ['/admin/hostname-overrides' + (expression[2] or '')]
             else:
                 raise ValueError(f'Unrecognized dynamic route requires manual inventory: {source}:{line}')
             for path in paths:

@@ -1,9 +1,14 @@
+import { recordActivity, type Activity } from "../bp-automation.js";
 import {
   ownershipPredicate,
   type ResourceOwner,
 } from "./resource-ownership.js";
 import { CAMERA_CREDENTIAL_PREFIX, encryptCameraCredential } from "../admin/camera-credentials.js";
 import type { SecretsApi } from "../secrets.js";
+import { assertSimpleVmsWritable, simpleVmsLayoutAllowed } from "../simple-vms-access.js";
+import { removeSimpleVmsSource } from "../simple-vms.js";
+import { MAX_TRUSTED_CAS, type TrustedCa, type TrustedCaStatus } from "../trusted-cas.js";
+import { MAX_HOSTNAME_RULES, resolveHostnamePolicy, type HostnamePolicy, type HostnamePolicyReport, type HostnameRule, type HostnameTarget } from "../hostname-overrides.js";
 import type { OverlayTemplate } from "../overlays.js";
 import type { LogFilters, LogPage, LogSummary } from "../kiosk-log-view.js";
 /**
@@ -183,6 +188,10 @@ export class Repository {
     };
   }
 
+  async recordBpActivity(topic: "display.power.changed" | "layout.changed", resourceType: "kiosks" | "displays", id: string, details: Activity["details"]): Promise<void> {
+    await recordActivity(this.adapter,topic,resourceType,id,details);
+  }
+
   /** Set a per-request observable for DB call tracing. */
   withObs(obs: Observable): this {
     this._obs = obs;
@@ -254,6 +263,150 @@ export class Repository {
   /** Ad-hoc transaction. */
   async transact<T>(fn: () => Promise<T>): Promise<T> {
     return this.adapter.transaction(fn);
+  }
+
+  async listHostnameDefaults(): Promise<HostnameRule[]> {
+    return this._all("SELECT hostname, kind, value FROM hostname_overrides ORDER BY hostname");
+  }
+
+  async listKioskHostnameOverrides(kioskId: string): Promise<HostnameRule[]> {
+    return this._all("SELECT hostname, kind, value FROM kiosk_hostname_overrides WHERE kiosk_id = ? ORDER BY hostname", [kioskId]);
+  }
+
+  async kioskHostnamePolicy(kioskId: string): Promise<HostnamePolicy> {
+    const rules = await this._all<HostnameRule>(`SELECT h.hostname, COALESCE(o.kind, h.kind) AS kind,
+      CASE WHEN o.kind IS NULL THEN h.value ELSE o.value END AS value
+      FROM hostname_overrides h LEFT JOIN kiosk_hostname_overrides o ON o.hostname = h.hostname AND o.kiosk_id = ?`, [kioskId]);
+    return resolveHostnamePolicy(rules, []);
+  }
+
+  async saveHostnameDefault(rule: HostnameRule): Promise<void> {
+    await this.transact(async () => {
+      await this._exec("LOCK TABLE hostname_overrides IN SHARE ROW EXCLUSIVE MODE");
+      const defaults = (await this.listHostnameDefaults()).filter(row => row.hostname !== rule.hostname);
+      if (defaults.length >= MAX_HOSTNAME_RULES) throw new Error("Too many hostname overrides");
+      defaults.push(rule);
+      resolveHostnamePolicy(defaults, []);
+
+      const rows = await this._all<HostnameRule & { kiosk_id: string }>(
+        "SELECT kiosk_id, hostname, kind, value FROM kiosk_hostname_overrides");
+      const kiosks = new Map<string, HostnameRule[]>();
+      for (const row of rows) {
+        const overrides = kiosks.get(row.kiosk_id) ?? [];
+        overrides.push(row);
+        kiosks.set(row.kiosk_id, overrides);
+      }
+      for (const overrides of kiosks.values()) resolveHostnamePolicy(defaults, overrides);
+
+      await this._run(`INSERT INTO hostname_overrides(hostname, kind, value) VALUES (?, ?, ?)
+        ON CONFLICT (hostname) DO UPDATE SET kind = EXCLUDED.kind, value = EXCLUDED.value`,
+      [rule.hostname, rule.kind, rule.value]);
+    });
+  }
+
+  async deleteHostnameDefault(hostname: string): Promise<void> {
+    await this.transact(async () => {
+      await this._exec("LOCK TABLE hostname_overrides IN SHARE ROW EXCLUSIVE MODE");
+      await this._run("DELETE FROM hostname_overrides WHERE hostname = ?", [hostname]);
+    });
+  }
+
+  async setKioskHostnameOverride(kioskId: string, hostname: string, target: HostnameTarget | null): Promise<void> {
+    await this.transact(async () => {
+      await this._exec("LOCK TABLE hostname_overrides IN SHARE ROW EXCLUSIVE MODE");
+      if (!await this._get("SELECT id FROM kiosks WHERE id = ? FOR KEY SHARE", [kioskId])) {
+        throw new Error("Kiosk not found");
+      }
+      const defaults = await this.listHostnameDefaults();
+      if (!defaults.some(rule => rule.hostname === hostname)) throw new Error("Hostname not found");
+      const overrides = (await this.listKioskHostnameOverrides(kioskId)).filter(rule => rule.hostname !== hostname);
+      if (target) overrides.push({ hostname, ...target });
+      resolveHostnamePolicy(defaults, overrides);
+      if (target) {
+        await this._run(`INSERT INTO kiosk_hostname_overrides(kiosk_id, hostname, kind, value) VALUES (?, ?, ?, ?)
+          ON CONFLICT (kiosk_id, hostname) DO UPDATE SET kind = EXCLUDED.kind, value = EXCLUDED.value`,
+        [kioskId, hostname, target.kind, target.value]);
+      } else {
+        await this._run("DELETE FROM kiosk_hostname_overrides WHERE kiosk_id = ? AND hostname = ?", [kioskId, hostname]);
+      }
+    });
+  }
+
+  async reportHostnamePolicy(kioskId: string, report: HostnamePolicyReport, authenticatedKeyHash: string): Promise<void> {
+    if (!authenticatedKeyHash) return;
+    await this.transact(async () => {
+      const kiosk = await this._get<{ key_hash: string }>("SELECT key_hash FROM kiosks WHERE id = ? FOR UPDATE", [kioskId]);
+      if (kiosk?.key_hash !== authenticatedKeyHash) return;
+      await this._run(`INSERT INTO kiosk_hostname_status(kiosk_id, key_hash, revision, state, message) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (kiosk_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, revision = EXCLUDED.revision,
+        state = EXCLUDED.state, message = EXCLUDED.message, reported_at = now()`,
+      [kioskId, authenticatedKeyHash, report.revision, report.state, report.message]);
+    });
+  }
+
+  async kioskHostnameReport(kioskId: string): Promise<HostnamePolicyReport | null> {
+    return await this._get<HostnamePolicyReport>(`SELECT s.revision, s.state, s.message
+      FROM kiosk_hostname_status s JOIN kiosks k ON k.id = s.kiosk_id AND k.key_hash = s.key_hash
+      WHERE s.kiosk_id = ?`, [kioskId]) ?? null;
+  }
+
+  async listTrustedCas(): Promise<TrustedCa[]> {
+    return this._all<TrustedCa>("SELECT * FROM trusted_cas ORDER BY fingerprint_sha256");
+  }
+
+  async getTrustedCa(id: string): Promise<TrustedCa | null> {
+    return await this._get<TrustedCa>("SELECT * FROM trusted_cas WHERE id = ?", [id]) ?? null;
+  }
+
+  async saveTrustedCa(ca: TrustedCa): Promise<TrustedCa> {
+    const persisted = await this.transact(async () => {
+      // A tenant's small CA library has one lock for quota checks and inserts.
+      // Relation locks are schema-local and also serialize concurrent deletions.
+      await this._exec("LOCK TABLE trusted_cas IN SHARE ROW EXCLUSIVE MODE");
+      const existing = await this._get<TrustedCa>("SELECT * FROM trusted_cas WHERE fingerprint_sha256 = ?", [ca.fingerprint_sha256]);
+      if (existing) return existing;
+      const count = await this._get<{ count: string }>("SELECT COUNT(*) AS count FROM trusted_cas");
+      if (Number(count?.count) >= 128) throw new Error("A tenant can store at most 128 CA certificates");
+      const active = await this._get<{ count: string }>(`SELECT COUNT(*) AS count FROM trusted_cas
+        WHERE not_before::timestamptz <= now() AND not_after::timestamptz > now()`);
+      if (Number(active?.count) >= MAX_TRUSTED_CAS) {
+        throw new Error(`The tenant can distribute at most ${MAX_TRUSTED_CAS} active CA certificates`);
+      }
+      const inserted = await this._get<TrustedCa>(`INSERT INTO trusted_cas (id, name, pem, fingerprint_sha256, subject, not_before, not_after)
+        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        [ca.id, ca.name, ca.pem, ca.fingerprint_sha256, ca.subject, ca.not_before, ca.not_after]);
+      if (!inserted) throw new Error("CA certificate was not persisted");
+      return inserted;
+    });
+    void this.notify("trusted_cas", "create", persisted.id);
+    return persisted;
+  }
+
+  async deleteTrustedCa(id: string): Promise<void> {
+    await this._run("DELETE FROM trusted_cas WHERE id = ?", [id]);
+    void this.notify("trusted_cas", "delete", id);
+  }
+
+  async listActiveTrustedCas(): Promise<TrustedCa[]> {
+    return this._all<TrustedCa>(`SELECT * FROM trusted_cas WHERE not_before::timestamptz <= now()
+      AND not_after::timestamptz > now() ORDER BY fingerprint_sha256`);
+  }
+
+  async reportTrustedCas(kioskId: string, report: TrustedCaStatus, authenticatedKeyHash: string): Promise<void> {
+    if (!authenticatedKeyHash) return;
+    await this.transact(async () => {
+      // Serialize with rekeying; an authenticated in-flight old heartbeat must
+      // not repopulate the replacement device's status after its key changes.
+      const kiosk = await this._get<{ key_hash: string }>("SELECT key_hash FROM kiosks WHERE id = ? FOR UPDATE", [kioskId]);
+      if (!kiosk || kiosk.key_hash !== authenticatedKeyHash) return;
+      await this._run(`INSERT INTO kiosk_trust_status (kiosk_id, revision, state, message) VALUES (?, ?, ?, ?)
+        ON CONFLICT (kiosk_id) DO UPDATE SET revision = EXCLUDED.revision, state = EXCLUDED.state,
+        message = EXCLUDED.message, reported_at = now()`, [kioskId, report.revision, report.state, report.message]);
+    });
+  }
+
+  async listTrustedCaReports(): Promise<Array<TrustedCaStatus & { kiosk_id: string; reported_at: string }>> {
+    return this._all("SELECT * FROM kiosk_trust_status ORDER BY kiosk_id");
   }
 
   // ===========================================================================
@@ -377,6 +530,16 @@ export class Repository {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Serialize first-run setup inside the current transaction. Setup is exposed
+   * before authentication exists, so two concurrent requests must not both
+   * create administrator accounts after observing an incomplete installation.
+   */
+  async lockSetupStateForInitialization(): Promise<void> {
+    await this.getSetupState();
+    await this._exec("LOCK TABLE setup_state IN EXCLUSIVE MODE");
   }
 
   async markSetupComplete(): Promise<void> {
@@ -700,31 +863,15 @@ export class Repository {
     });
   }
 
-  /** Defaults apply once, when a display is created. Deleted layouts are ignored. */
-  async getDisplayDefaults(): Promise<{
-    layoutIds: string[];
-    defaultLayoutId: string | null;
-  }> {
-    const raw = (await this.getSetupExtra("display_defaults")) as {
-      layoutIds?: unknown;
-      defaultLayoutId?: unknown;
-    } | null;
-    const existing = new Set((await this.listLayouts()).map((l) => l.id));
-    const layoutIds = Array.isArray(raw?.layoutIds)
-      ? [
-          ...new Set(
-            raw.layoutIds.filter(
-              (id): id is string => typeof id === "string" && existing.has(id),
-            ),
-          ),
-        ]
-      : [];
-    const defaultLayoutId =
-      typeof raw?.defaultLayoutId === "string" &&
-      layoutIds.includes(raw.defaultLayoutId)
-        ? raw.defaultLayoutId
-        : null;
-    return { layoutIds, defaultLayoutId };
+  /** Defaults apply once, when a display is created. Deleted and recorder-scoped layouts are ignored. */
+  async getDisplayDefaults(): Promise<{ layoutIds: string[]; defaultLayoutId: string | null; autoAssignAll?: true }> {
+    const raw = await this.getSetupExtra("display_defaults") as { layoutIds?: unknown; defaultLayoutId?: unknown; autoAssignAll?: unknown } | null;
+    const existing = new Set((await this.listLayouts()).filter(l => !l.simple_vms_source_id).map(l => l.id));
+    const autoAssignAll = raw?.autoAssignAll === true;
+    const layoutIds = autoAssignAll ? [...existing] : Array.isArray(raw?.layoutIds)
+      ? [...new Set(raw.layoutIds.filter((id): id is string => typeof id === "string" && existing.has(id)))] : [];
+    const defaultLayoutId = typeof raw?.defaultLayoutId === "string" && layoutIds.includes(raw.defaultLayoutId) ? raw.defaultLayoutId : null;
+    return { layoutIds, defaultLayoutId, ...(autoAssignAll ? { autoAssignAll: true as const } : {}) };
   }
 
   async listDisplaysForKiosk(kioskId: string): Promise<Display[]> {
@@ -791,6 +938,15 @@ export class Repository {
     return (r?.m ?? -1) + 1;
   }
 
+  /** Explicitly keep no default, including when an automatic detach already cleared the field. */
+  async clearDisplayDefault(id: string): Promise<void> {
+    await this.transact(async () => {
+      await this.adapter.get("SELECT id FROM displays WHERE id = ? FOR UPDATE", [id]);
+      await this.updateDisplay(id, { default_layout_id: null });
+      await this._run("DELETE FROM simple_vms_display_defaults WHERE display_id = ?", [id]);
+    });
+  }
+
   async updateDisplay(id: string, patch: Partial<Display>): Promise<void> {
     const sets: string[] = [];
     const vals: unknown[] = [];
@@ -802,7 +958,15 @@ export class Repository {
     }
     if (sets.length === 0) return;
     vals.push(id);
-    await this._run(`UPDATE displays SET ${sets.join(", ")} WHERE id = ?`, vals);
+    if ("default_layout_id" in patch) {
+      await this.transact(async () => {
+        const previous = await this.adapter.get<{ default_layout_id: string | null }>("SELECT default_layout_id FROM displays WHERE id = ? FOR UPDATE", [id]);
+        await this._run(`UPDATE displays SET ${sets.join(", ")} WHERE id = ?`, vals);
+        if (previous && previous.default_layout_id !== (patch.default_layout_id ?? null)) {
+          await this._run("DELETE FROM simple_vms_display_defaults WHERE display_id = ?", [id]);
+        }
+      });
+    } else await this._run(`UPDATE displays SET ${sets.join(", ")} WHERE id = ?`, vals);
     void this.notify("displays", "update", id);
   }
 
@@ -817,14 +981,14 @@ export class Repository {
   async listLayouts(owner?: ResourceOwner): Promise<Layout[]> {
     const filter = ownershipPredicate("layouts", "layouts", owner);
     const rs = await this._all(
-      `SELECT * FROM layouts WHERE ${filter.sql} ORDER BY name`,
+      `SELECT layouts.*, (SELECT source_id FROM simple_vms_groups g WHERE g.layout_id = layouts.id) AS simple_vms_source_id FROM layouts WHERE ${filter.sql} ORDER BY name`,
       filter.params,
     );
     return rs.map((r) => rowToLayout(r as Record<string, unknown>));
   }
 
   async getLayoutById(id: string): Promise<Layout | null> {
-    const r = await this._get("SELECT * FROM layouts WHERE id = ?", [id]);
+    const r = await this._get("SELECT l.*, (SELECT source_id FROM simple_vms_groups g WHERE g.layout_id = l.id) AS simple_vms_source_id FROM layouts l WHERE l.id = ?", [id]);
     return r ? rowToLayout(r as Record<string, unknown>) : null;
   }
 
@@ -840,7 +1004,7 @@ export class Repository {
   /** All layouts attached to the given display, via display_layouts. */
   async listLayoutsForDisplay(displayId: string): Promise<Layout[]> {
     const rs = await this._all(
-      `SELECT l.* FROM layouts l
+      `SELECT l.*, (SELECT source_id FROM simple_vms_groups g WHERE g.layout_id = l.id) AS simple_vms_source_id FROM layouts l
          JOIN display_layouts dl ON dl.layout_id = l.id
         WHERE dl.display_id = ?
         ORDER BY l.name`,
@@ -863,6 +1027,11 @@ export class Repository {
 
   /** Idempotent attach. */
   async attachLayoutToDisplay(displayId: string, layoutId: string): Promise<void> {
+    const display = await this.getDisplayById(displayId);
+    if (!display?.kiosk_id || !await simpleVmsLayoutAllowed(this.adapter, layoutId, display.kiosk_id)) {
+      const managed = await this.adapter.get("SELECT 1 FROM simple_vms_groups WHERE layout_id = ?", [layoutId]);
+      if (managed) throw new Error("SimpleVMS layouts are restricted to their owning and linked kiosks");
+    }
     await this._run(
       `INSERT OR IGNORE INTO display_layouts (display_id, layout_id)
        VALUES (?, ?)`,
@@ -873,6 +1042,7 @@ export class Repository {
 
   /** Detach. If the display's default_layout_id pointed at this layout, clear it. */
   async detachLayoutFromDisplay(displayId: string, layoutId: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "layout", layoutId);
     await this._run(
       `DELETE FROM display_layouts WHERE display_id = ? AND layout_id = ?`,
       [displayId, layoutId],
@@ -918,10 +1088,11 @@ export class Repository {
   }
 
   async updateLayout(id: string, patch: Partial<Layout>): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "layout", id);
     const sets: string[] = [];
     const vals: unknown[] = [];
     for (const [k, v] of Object.entries(patch)) {
-      if (k === "id" || k === "display_id") continue; // display_id deprecated
+      if (k === "id" || k === "display_id" || k === "simple_vms_source_id") continue; // display_id deprecated; source is derived
       sets.push(`${k} = ?`);
       if (k === "preload_camera_ids" || k === "regions" || k === "input_options_json") vals.push(J(v));
       else if (typeof v === "boolean") vals.push(v);
@@ -995,6 +1166,7 @@ export class Repository {
   }
 
   async deleteLayout(id: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "layout", id);
     await this._run(`DELETE FROM layout_cells WHERE layout_id = ?`, [id]);
     await this._run(`DELETE FROM layout_labels WHERE layout_id = ?`, [id]);
     await this._run(`DELETE FROM display_layouts WHERE layout_id = ?`, [id]);
@@ -1046,6 +1218,7 @@ export class Repository {
     fit?: "cover" | "contain" | "fill";
     input_options_json?: Record<string, unknown>;
   }): Promise<LayoutCell> {
+    await assertSimpleVmsWritable(this.adapter, "layout", input.layout_id);
     // Resolve content fields from the entity (if given). The legacy columns
     // remain populated for backward-compatible bundle generation. Dashboard
     // entities materialise as web cells pointing at /dash/<id> so the existing
@@ -1102,6 +1275,7 @@ export class Repository {
    * compatible with the existing kiosk.
    */
   async assignCellEntity(cellId: string, entityId: string | null): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "cell", cellId);
     if (entityId == null) {
       await this._run(
         `UPDATE layout_cells
@@ -1143,7 +1317,21 @@ export class Repository {
     void this.notify("layout_cells", "update", cellId);
   }
 
+  /** Merge one independently edited option atomically; other option writers use this too. */
+  async updateLayoutCellOption(id: string, key: "web_actions" | "overlay", value: unknown | null): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "cell", id);
+    // JSON null is not SQL NULL; legacy scalars/arrays also need an object before editing a key.
+    const objectOptions = "CASE WHEN jsonb_typeof(options) = 'object' THEN options ELSE '{}'::jsonb END";
+    if (value == null) {
+      await this._run(`UPDATE layout_cells SET options = (${objectOptions}) - ?::text WHERE id = ?`, [key, id]);
+    } else {
+      await this._run(`UPDATE layout_cells SET options = jsonb_set(${objectOptions}, ARRAY[?::text], ?::jsonb, true) WHERE id = ?`, [key, J(value), id]);
+    }
+    void this.notify("layout_cells", "update", id);
+  }
+
   async updateLayoutCell(id: string, patch: Partial<LayoutCell>): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "cell", id);
     const sets: string[] = [];
     const vals: unknown[] = [];
     for (const [k, v] of Object.entries(patch)) {
@@ -1160,6 +1348,7 @@ export class Repository {
   }
 
   async deleteLayoutCell(id: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "cell", id);
     await this._run(`DELETE FROM layout_cells WHERE id = ?`, [id]);
     void this.notify("layout_cells", "delete", id);
   }
@@ -1176,6 +1365,7 @@ export class Repository {
     fromIndex: number,
     delta: number,
   ): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "layout", String(layoutId));
     if (delta === 0) return;
     const colName = axis === "row" ? `"row"` : "col";
     await this._run(
@@ -1247,7 +1437,7 @@ export class Repository {
   }
 
   async getCameraDeviceByEndpoint(host: string, port: number): Promise<CameraDevice | null> {
-    const r = await this._get("SELECT * FROM camera_devices WHERE host = ? AND port = ?", [host, port]);
+    const r = await this._get("SELECT * FROM camera_devices WHERE type = 'onvif' AND host = ? AND port = ?", [host, port]);
     return r ? this.deviceRow(r as Record<string, unknown>) : null;
   }
 
@@ -1273,6 +1463,7 @@ export class Repository {
   }
 
   async updateCameraDevice(id: string, patch: Partial<CameraDevice>): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "device", id);
     const allowed = new Set(["name", "host", "port", "username", "password", "discovery_runner", "layout_defaults_json"]);
     const sets: string[] = [];
     const vals: unknown[] = [];
@@ -1300,6 +1491,7 @@ export class Repository {
   }
 
   async deleteCameraDevice(id: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "device", id);
     await this._run("DELETE FROM camera_devices WHERE id = ?", [id]);
     void this.notify("camera_devices", "delete", id);
     void this.notify("cameras", "delete", id);
@@ -1343,6 +1535,7 @@ export class Repository {
     capabilities?: string[];
     stream_policy?: StreamPolicy;
   }): Promise<Camera> {
+    if (input.device_id) await assertSimpleVmsWritable(this.adapter, "device", input.device_id);
     const id = uuidv7();
     await this._run(
       `INSERT INTO cameras
@@ -1454,6 +1647,7 @@ export class Repository {
     bitrate_kbps?: number | null;
     is_discovered?: boolean;
   }): Promise<CameraStream> {
+    await assertSimpleVmsWritable(this.adapter, "camera", input.camera_id);
     const id = uuidv7();
     await this._run(
       `INSERT INTO camera_streams
@@ -1482,6 +1676,8 @@ export class Repository {
   }
 
   async updateCameraStream(id: string, patch: Partial<CameraStream>): Promise<void> {
+    const stream = await this.adapter.get<{ camera_id: string }>("SELECT camera_id FROM camera_streams WHERE id = ?", [id]);
+    if (stream) await assertSimpleVmsWritable(this.adapter, "camera", stream.camera_id);
     const sets: string[] = [];
     const vals: unknown[] = [];
     for (const [k, v] of Object.entries(patch)) {
@@ -1496,6 +1692,7 @@ export class Repository {
   }
 
   async deleteCameraStreams(cameraId: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "camera", cameraId);
     await this._run("DELETE FROM camera_streams WHERE camera_id = ?", [cameraId]);
     void this.notify("camera_streams", "delete", cameraId);
   }
@@ -2049,38 +2246,41 @@ export class Repository {
       firmware_target?: string | null;
     },
   ): Promise<void> {
-    await this._run(
-      `UPDATE kiosks SET
-         key_hash = ?,
-         key_prefix = ?,
-         capabilities = ?,
-         hardware_model = ?,
-         firmware_target = ?,
-         paired_at = ?,
-         last_seen_at = NULL,
-         last_bundle_version = NULL,
-         kiosk_app_version = NULL,
-         os_version = NULL,
-         cpu_temp_c = NULL,
-         cpu_load_percent = NULL,
-         fan_rpm = NULL,
-         fan_pwm = NULL,
-         memory_total_mb = NULL,
-         memory_used_mb = NULL,
-         disk_total_mb = NULL,
-         disk_free_mb = NULL,
-         disk_used_percent = NULL
-       WHERE id = ?`,
-      [
-        input.key_hash,
-        input.key_prefix,
-        J(input.capabilities ?? []),
-        input.hardware_model ?? null,
-        input.firmware_target ?? null,
-        isoNow(),
-        id,
-      ],
-    );
+    await this.transact(async () => {
+      await this._run(
+        `UPDATE kiosks SET
+           key_hash = ?,
+           key_prefix = ?,
+           capabilities = ?,
+           hardware_model = ?,
+           firmware_target = ?,
+           paired_at = ?,
+           last_seen_at = NULL,
+           last_bundle_version = NULL,
+           kiosk_app_version = NULL,
+           os_version = NULL,
+           cpu_temp_c = NULL,
+           cpu_load_percent = NULL,
+           fan_rpm = NULL,
+           fan_pwm = NULL,
+           memory_total_mb = NULL,
+           memory_used_mb = NULL,
+           disk_total_mb = NULL,
+           disk_free_mb = NULL,
+           disk_used_percent = NULL
+         WHERE id = ?`,
+        [
+          input.key_hash,
+          input.key_prefix,
+          J(input.capabilities ?? []),
+          input.hardware_model ?? null,
+          input.firmware_target ?? null,
+          isoNow(),
+          id,
+        ],
+      );
+      await this._run("DELETE FROM kiosk_trust_status WHERE kiosk_id = ?", [id]);
+    });
     void this.notify("kiosks", "update", id);
   }
 
@@ -3086,7 +3286,15 @@ export class Repository {
     });
   }
 
+  /** Health bookkeeping is independent of the camera's configuration authority. */
+  async touchCamera(id: string, lastSeenAt: string): Promise<void> {
+    await this._run("UPDATE cameras SET last_seen_at = ? WHERE id = ?", [lastSeenAt, id]);
+    void this.notify("cameras", "update", id);
+  }
+
   async updateCamera(id: string, patch: Partial<Camera>): Promise<void> {
+    if (patch.device_id) await assertSimpleVmsWritable(this.adapter, "device", patch.device_id);
+    await assertSimpleVmsWritable(this.adapter, "camera", id);
     const sets: string[] = [];
     const vals: unknown[] = [];
     for (const [k, v] of Object.entries(patch)) {
@@ -3112,6 +3320,7 @@ export class Repository {
   }
 
   async deleteCamera(id: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "camera", id);
     await this._run(`DELETE FROM camera_labels WHERE camera_id = ?`, [id]);
     await this._run(`DELETE FROM camera_streams WHERE camera_id = ?`, [id]);
     // Clear cells that referenced this camera (legacy column).
@@ -3170,12 +3379,13 @@ export class Repository {
     dashboard_id?: string | null;
     ablesign_screen_id?: string | null;
     managed?: boolean;
+    web_permissions_json?: Entity["web_permissions_json"];
     smart_url_json?: Entity["smart_url_json"];
   }): Promise<Entity> {
     const id = uuidv7();
     await this._run(
-      `INSERT INTO entities (id, name, type, description, camera_id, html_content, web_url, dashboard_id, ablesign_screen_id, managed, smart_url_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO entities (id, name, type, description, camera_id, html_content, web_url, dashboard_id, ablesign_screen_id, managed, smart_url_json, web_permissions_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.name,
@@ -3188,6 +3398,7 @@ export class Repository {
         input.type === "ablesign" ? (input.ablesign_screen_id ?? null) : null,
         input.managed ?? false,
         input.type === "web" ? J(input.smart_url_json ?? null) : null,
+        J(input.web_permissions_json ?? {}),
       ],
     );
     void this.notify("entities", "create", id);
@@ -3215,14 +3426,16 @@ export class Repository {
       web_url?: string | null;
       dashboard_id?: string | null;
       input_options_json?: Record<string, unknown>;
+      web_permissions_json?: Entity["web_permissions_json"];
       smart_url_json?: Entity["smart_url_json"];
     },
   ): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "entity", id);
     const sets: string[] = [];
     const vals: unknown[] = [];
     for (const [k, v] of Object.entries(patch)) {
       sets.push(`${k} = ?`);
-      vals.push(k === "input_options_json" ? J(v ?? {}) : k === "smart_url_json" ? J(v ?? null) : v === undefined ? null : v);
+      vals.push((k === "input_options_json" || k === "web_permissions_json") ? J(v ?? {}) : k === "smart_url_json" ? J(v ?? null) : v === undefined ? null : v);
     }
     if (sets.length === 0) return;
     vals.push(id);
@@ -3257,6 +3470,7 @@ export class Repository {
   }
 
   async deleteEntity(id: string): Promise<void> {
+    await assertSimpleVmsWritable(this.adapter, "entity", id);
     // FK ON DELETE SET NULL clears layout_cells.entity_id.
     await this._run(`DELETE FROM entities WHERE id = ?`, [id]);
     void this.notify("entities", "delete", id);
@@ -3311,9 +3525,13 @@ export class Repository {
     ) as Array<{ key_hash: string }>;
   }
 
-  async deleteKiosk(id: string): Promise<void> {
+  /** Return surviving kiosks that need a fresh bundle after their source owner is removed. */
+  async deleteKiosk(id: string): Promise<string[]> {
     const displays = await this.listDisplaysForKiosk(id);
+    let affectedKiosks: string[] = [];
     await this.transact(async () => {
+      const source = await this.adapter.get<{ id: string }>("SELECT id FROM simple_vms_sources WHERE owner_kiosk_id = ?", [id]);
+      if (source) affectedKiosks = await removeSimpleVmsSource(this, source.id);
       for (const display of displays) {
         await this._run(`DELETE FROM display_layouts WHERE display_id = ?`, [display.id]);
       }
@@ -3332,6 +3550,7 @@ export class Repository {
       void this.notify("displays", "delete", display.id);
     }
     void this.notify("kiosks", "delete", id);
+    return affectedKiosks.filter(kioskId => kioskId !== id);
   }
 
   async detachCameraLabel(cameraId: string, labelId: string): Promise<void> {

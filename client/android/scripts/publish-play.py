@@ -64,8 +64,24 @@ class Play:
                 raw = response.read()
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as error:
-            # Do not dump headers, tokens or Google account details into logs.
-            raise RuntimeError(f'Google Play returned HTTP {error.code} for {method} {path.split("?")[0]}') from None
+            # Extract machine-readable diagnostics without dumping headers or account details.
+            try:
+                payload = json.loads(error.read(65536)).get("error", {})
+            except (ValueError, OSError, AttributeError):
+                payload = {}
+            codes = []
+            if isinstance(payload, dict):
+                codes.append(payload.get("status", ""))
+                for field in ("errors", "details"):
+                    items = payload.get(field)
+                    if isinstance(items, list):
+                        codes.extend(item.get("reason", "") for item in items if isinstance(item, dict))
+            suffix = ", ".join(dict.fromkeys(code for code in codes
+                if isinstance(code, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,63}", code)))
+            if suffix:
+                suffix = f" ({suffix})"
+            operation = re.sub(r"^/edits/[^/:]+", "/edits/{edit}", path.split("?")[0])
+            raise RuntimeError(f"Google Play returned HTTP {error.code} for {method} {operation}{suffix}") from None
 
 
 def publish(api, plan, bundle, metadata, notes):
@@ -93,8 +109,8 @@ def publish(api, plan, bundle, metadata, notes):
                 raise ValueError('Google Play returned a different versionCode or bundle digest')
         release = {'name': plan['versionName'], 'versionCodes': [code], 'status': 'completed', 'releaseNotes': notes}
         api.request('PUT', track_path, {'track': plan['track'], 'releases': [release]})
-        api.request('POST', root + ':validate', {})
-        api.request('POST', root + ':commit', {})
+        api.request('POST', root + ':validate')
+        api.request('POST', root + ':commit')
         committed = True
         return 'submitted to ' + plan['track'] + '; Google review and managed-publishing settings determine availability'
     finally:

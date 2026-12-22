@@ -59,8 +59,9 @@ itself. It stops only processes whose executable path matches the installed clie
 installs silently without rebooting, and restarts the client in its users' desktop
 sessions with their existing Windows tokens.
 
-The new package must pass an installation probe. A painted native display window
-then records local health, including its build version and timestamp. This does not
+The new package must pass an installation probe. A painted native display window,
+or a successfully reconciled background renderer when all windows are intentionally
+disabled, records local health including its build version and timestamp. This does not
 require pairing or a working network; the renderer starts before server discovery.
 A candidate that does not confirm within five minutes of an active desktop session
 is rolled back to the retained verified MSI. With no signed-in session, display
@@ -97,3 +98,33 @@ it saves policy, loses enrollment and authentication, installs a signed upgrade,
 rejects a broken candidate and restores the previously working MSI and client. It
 also restarts with an unfinished transaction journal and a stopped desktop to verify
 recovery before any further update checks.
+
+Windows native browser CI also runs the production WebView2 auth/action runner against
+local redirect and shadow-DOM fixtures. It verifies separate blocks, path and full-URL
+prefixes, periodic SPA auth checks, stale action revisions, interrupted waits, block
+config refresh, disabled/re-enabled windows and fresh update health with no visible UI.
+
+## Desktop visibility
+
+Disabling a kiosk closes its display windows while preserving enrollment, cached
+disabled state, background heartbeats and the independent updater. Disabling a single
+display closes only that window. Re-enabling restores windows on their original
+physical displays. Hardware connector identity is stored separately from editable display
+titles, and Linux reconciles cached assignments when monitors reconnect. Heartbeats
+report hardware without changing admin enable settings.
+The hidden message-only controller is never shown on the desktop or taskbar.
+
+## Web authentication and block actions
+
+Entity authentication is conditional on its configured login prefix. A prefix that
+starts with `/`, such as `/auth`, matches the beginning of the current path (including
+its query and fragment), independently of the origin. An absolute prefix such as
+`https://home.example/auth` matches the beginning of the full URL, including scheme,
+host and port. Matching is literal and case-sensitive: `/auth` also matches
+`/authentication`; `*` is not a wildcard. Windows and Linux share this matcher.
+
+Authentication is rechecked on navigation, when a cached block becomes visible, and
+every five seconds by default, including SPA redirects that produce no load event.
+An interval of zero disables periodic checks; load and visibility checks still run.
+Login attempts have the same retry cooldown as Linux. Per-block on-load and named
+actions wait for authentication to settle and do not overlap entity login steps.

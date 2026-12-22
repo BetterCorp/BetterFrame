@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070d17">
+  <title>BetterFrame — Camera walls and digital signage</title>
+  <meta name="description" content="Bring live cameras, dashboards and digital signage together on centrally managed displays. Try a BetterFrame camera wall and explore deployment options.">
+  <link rel="icon" href="assets/mark.svg?v=2">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/terminal.webp" as="image">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body class="home">
+  <a class="skip" href="#main">Skip to content</a>
+  <header></header>
+  <main id="main">
+    <section class="hero">
+      <div class="scenes" aria-hidden="true">
+        <img class="current" src="assets/terminal.webp" alt="" fetchpriority="high">
+        <img src="assets/warehouse.webp" alt="" fetchpriority="low">
+        <img src="assets/gate.webp" alt="" fetchpriority="low">
+        <img src="assets/yard.webp" alt="" fetchpriority="low">
+      </div>
+      <div class="wrap hero-inner">
+        <div class="pitch">
+          <p class="eyebrow">Camera walls &amp; digital signage</p>
+          <h1>Every feed.<br><span>One frame.</span></h1>
+          <p class="lead">Bring live cameras, dashboards, and signage together on any screen. Manage every display from one place.</p>
+          <div class="actions">
+            <a class="btn primary" href="start.html">Get started</a>
+            <a class="btn ghost" href="demo.html"><i data-icon="play"></i>Try the demo</a>
+          </div>
+        </div>
+        <div class="filmstrip">
+          <div class="thumbnails" role="group" aria-label="Sample camera views"></div>
+          <div class="controls">
+            <a class="circle" href="demo.html?layout=grid" aria-label="Open camera grid" title="Open camera grid"><i data-icon="grid"></i></a>
+            <span class="divider"></span>
+            <button type="button" class="circle" data-move="-1" aria-label="Previous camera"><i data-icon="prev"></i></button>
+            <button type="button" class="circle" data-move="1" aria-label="Next camera"><i data-icon="next"></i></button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="wrap split section">
+      <div>
+        <p class="eyebrow">Layout control</p>
+        <h2>One wall. A view for every shift.</h2>
+        <p>Keep an eye on the whole site, bring the gate into focus when a delivery arrives, or put the dispatch board next to the loading bay.</p>
+        <a class="btn ghost" href="features.html">Explore features</a>
+      </div>
+      <div class="preview" data-wall="focus"></div>
+    </section>
+    <section class="band">
+      <div class="wrap split section">
+        <div><p class="eyebrow">Deployment</p><h2>Local video.<br>Central control.</h2></div>
+        <div><p>Each display pulls video straight from your cameras or recorder. The BetterFrame server handles pairing, layouts, and commands, so video traffic stays off the management server.</p>
+        <a class="btn primary" href="uses.html">See use cases</a></div>
+      </div>
+    </section>
+  </main>
+  <footer></footer>
+</body>
+</html>

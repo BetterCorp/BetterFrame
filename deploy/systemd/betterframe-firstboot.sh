@@ -47,7 +47,7 @@ chmod 0400 "$PASSWORD_FILE"
 chown root:root "$PASSWORD_FILE"
 
 # Banner printed to tty1 so the operator can read it once before the kiosk
-# takes over the screen. cage masks /dev/tty1 when betterframe-kiosk
+# takes over the screen. the kiosk service takes over /dev/tty1 when betterframe-kiosk
 # starts, so the banner is only visible during the boot window.
 cat > "$BANNER" <<EOF
 

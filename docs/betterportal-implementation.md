@@ -1,13 +1,13 @@
 # BetterPortal implementation and parallel testing
 
-Implementation in progress, 2026-11-05, based on Frame master `7405d20` and released
-BP framework/plugin-bsb `11.0.3`. The legacy admin adapter remains available while
+Implementation in progress, updated 2026-12-22 against Frame master `360e84b` and released
+BP framework/plugin-bsb `11.3.0`. The legacy admin adapter remains available while
 native BP operations and renderers are tested. This is not yet a cutover-ready migration.
 
 ## Implemented
 
 - One shared admin runtime for database/secrets, artifact maintenance, camera health,
-  log retention, AbleSign background sync and Node-RED reconciliation. The BP HTTP
+  log retention, AbleSign background sync and optional legacy Node-RED reconciliation. The BP HTTP
   adapter consumes that runtime without initializing another copy. Initialization
   failure closes resources; shutdown cancels queued reconciliation waits.
 - Opt-in BP service `cloud.betterportal.frame` on port 18083, with generated registry,
@@ -131,6 +131,23 @@ BP layout switches forward the tenant-scoped `layout.changed` notification after
 successful command delivery, independently of later kiosk telemetry; rejected,
 offline and sandbox requests emit no change event.
 
+## BP refresh, 2026-12-22
+
+Native SimpleVMS is now implemented on master and retained in this branch, including
+pairing and reader access. See [automation and hosting](betterportal-automation.md)
+for the declared webhook, API-only history/SSE route, admin boundary, optional
+Node-RED compatibility mode and durable outbox. The stable-ID BP migration ledger
+supersedes the November reconciliation checkpoint described above; frozen real
+166/170 histories and current master have PostgreSQL regression coverage.
+
+BSB 9.7.9's restricted schema extraction uses the SDK's exact-version, SHA-256-pinned
+config-schema artifact rather than executing SDK imports during extraction. The
+workspace uses npm's nested install strategy to keep that pinned package beside the
+service; directly imported build/browser tools are declared as direct dependencies.
+The runtime installs production dependencies from the original lockfile on the same
+base as production, preserves separate root/server trees under `/opt/betterframe`,
+and exposes the server package through BSB's standard discovery path.
+
 ## Remaining before full parity and cutover
 
 - Owner links the parallel service in BP; mount pages/dependencies, assign grants,
@@ -140,8 +157,9 @@ offline and sandbox requests emit no change event.
   editing; ioBOX provisioning/mappings; firmware and OS upload/rollout/policy workflows;
   AbleSign screens/content/playlists/groups; managed-device configuration and remaining
   operational tools. Preserve capability checks, signatures and machine caller contracts.
-- Implement and prove the BP-authorized Node-RED editor session bridge and short-lived
-  coordinator debug/terminal grants, including elevation, revocation and expiry.
+- Validate external BP-managed Node-RED consumers and migrate existing FlowFuse dashboard
+  URLs before removing explicit legacy compatibility hosting. Short-lived coordinator
+  debug/terminal grants still need elevation, revocation and expiry coverage.
 - Exercise existing-install mapping, retained fleet and CI contracts, provider account
   recovery, backup/restore, test-device command delivery and rollback with the linked app.
 - Resolve every legacy route inventory disposition with test evidence before retiring

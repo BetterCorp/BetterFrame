@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,12 @@ class SetupTests(unittest.TestCase):
     def shell(self, body, check=True):
         return subprocess.run(['bash', '-c', f'source {shlex.quote(str(ROOT / "setup.sh"))}\nBACKUP_ID=test\n{body}'],
                               text=True, capture_output=True, check=check)
+
+    def test_certificate_service_failure_does_not_abort_installation(self):
+        result = self.shell("START=1; systemctl() { return 1; }; start_trusted_ca_service; printf 'continued'")
+        self.assertEqual(result.stdout, 'continued')
+        self.assertIn('Warning: certificate service could not start', result.stderr)
+        self.assertEqual(self.shell("START=0; systemctl() { exit 99; }; start_trusted_ca_service; printf 'continued'").stdout, 'continued')
 
     def test_arguments(self):
         self.assertEqual(self.shell('parse_args --yes --mode desktop --no-start; echo "$MODE $START $ASSUME_YES"').stdout.strip(), 'desktop 0 1')
@@ -101,6 +108,26 @@ def CDLL(name):
             subprocess.run(['bash', str(p/'rollback.sh')], check=True, capture_output=True)
             self.assertEqual((p/'app').read_text(), 'working current app')
             self.assertFalse(marker.exists())
+
+    def test_identical_repair_preserves_confirmation_and_pending_rollback(self):
+        for pending in [False, True]:
+            with self.subTest(pending=pending), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp)
+                (p/'app').write_text('identical candidate')
+                (p/'candidate').write_text('identical candidate')
+                (p/'app.prev').write_text('previous rollback')
+                marker = p/'firmware-applying.json'
+                if pending:
+                    marker.write_text('{}')
+                result = self.shell(f'''BIN={p}/app; STATE={p}; STAGING={p}; INSTALL_USER={os.getuid()}; USER_GROUP={os.getgid()}
+                    install_app_binary
+                    systemctl() {{ case "$1" in show) echo loaded;; is-active) return 0;; *) echo "$*";; esac; }}
+                    stop_app_service() {{ :; }}
+                    retire_legacy_gateway
+                ''')
+                self.assertEqual(marker.exists(), pending)
+                self.assertEqual((p/'app.prev').read_text(), 'previous rollback')
+                self.assertEqual('disable betterframe-mediamtx.service' in result.stdout, not pending)
 
     def test_rollback_bookkeeping_failures_restore_and_allow_startup(self):
         for failure in ['deadline', 'attempts', 'read_only_state']:
@@ -243,9 +270,15 @@ def CDLL(name):
             result = self.shell(f'DISTRO_ID={distro}; DISTRO_LIKE="{like}"; select_packages; echo "$PACKAGE_MANAGER ${{PACKAGES[*]}}"')
             self.assertIn(manager, result.stdout)
             self.assertIn(package, result.stdout)
-            self.assertNotIn('cage', result.stdout)
-        self.assertIn('cage', self.shell('DISTRO_ID=ubuntu; DISTRO_LIKE=debian; MODE=dedicated; select_packages; echo "${PACKAGES[*]}"').stdout)
+            self.assertNotIn('sway', result.stdout)
+        self.assertIn('sway', self.shell('DISTRO_ID=ubuntu; DISTRO_LIKE=debian; MODE=dedicated; select_packages; echo "${PACKAGES[*]}"').stdout)
         self.assertNotEqual(self.shell('DISTRO_ID=arch; DISTRO_LIKE=; select_packages', check=False).returncode, 0)
+
+    def test_dedicated_sway_config_matches_managed_image(self):
+        config = Path(__file__).resolve().parents[1] / 'deploy/sway/betterframe.conf'
+        self.assertEqual(self.shell('write_sway_config').stdout, config.read_text())
+        self.assertIn('/usr/bin/sway --unsupported-gpu --config /etc/sway/betterframe.conf',
+                      self.shell('MODE=dedicated; write_repair_override').stdout)
 
     def test_webkit_apparmor_survives_temporarily_disabled_restrictions(self):
         installed_binary = self.shell('printf "%s" "$BIN"').stdout
@@ -575,6 +608,99 @@ def CDLL(name):
             start_app_service user betterframe.service
         ''')
 
+    def test_failed_upgrade_keeps_previous_gateway_state(self):
+        for active, enabled in [(True, 'enabled'), (False, 'disabled'), (True, 'disabled'), (False, 'enabled-runtime')]:
+            with self.subTest(active=active, enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp)
+                (p/'app').write_text('candidate')
+                (p/'app.prev').write_text('known good')
+                (p/'firmware-applying.json').write_text('{}')
+                result = self.shell(f'''
+                    BIN={p}/app; STATE={p}; LOG={p}/commands
+                    sleep() {{ :; }}
+                    runtime_command() {{ "$@"; }}
+                    stop_app_service() {{ :; }}
+                    systemctl() {{
+                        case "$1" in
+                            show) echo loaded;;
+                            is-enabled) echo {enabled};;
+                            is-active) return {0 if active else 1};;
+                            *) echo "$*" >> "$LOG";;
+                        esac
+                    }}
+                    service_command() {{ return 1; }}
+                    retire_legacy_gateway
+                    start_app_service system betterframe-kiosk.service
+                ''', check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((p/'app').read_text(), 'known good')
+                self.assertFalse((p/'commands').exists(), 'An unconfirmed candidate must not alter gateway state')
+
+    def test_deferred_candidate_rollback_keeps_gateway_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p/'app').write_text('candidate')
+            (p/'app.prev').write_text('known good')
+            (p/'firmware-applying.json').write_text('{}')
+            (p/'firmware-applying.attempts').write_text('3')
+            self.shell(f'''STATE={p}
+                systemctl() {{ [[ $1 == show ]] && {{ echo loaded; return 0; }}; echo "$*" >> {p}/commands; }}
+                retire_legacy_gateway
+            ''')
+            script = (ROOT/'deploy/systemd/betterframe-firmware-rollback.sh').read_text()
+            script = script.replace('/opt/betterframe/kiosk/betterframe-kiosk', str(p/'app')).replace('/var/lib/betterframe/kiosk', str(p))
+            result = subprocess.run(['bash', '-c', script], text=True, capture_output=True, check=True)
+            self.assertIn('rolling back', result.stderr)
+            self.assertEqual((p/'app').read_text(), 'known good')
+            self.assertFalse((p/'commands').exists())
+
+    def test_gateway_retirement_failures_do_not_fail_healthy_app_setup(self):
+        for failure in ['stop', 'disable']:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                result = self.shell(f'''STATE={tmp}
+                    systemctl() {{ case "$1" in show) echo loaded;; disable) return {1 if failure == 'disable' else 0};; *) return 0;; esac; }}
+                    stop_app_service() {{ return {1 if failure == 'stop' else 0}; }}
+                    retire_legacy_gateway
+                    echo continued
+                ''')
+                self.assertIn('continued', result.stdout)
+                self.assertIn('Could not', result.stderr)
+
+    def test_confirmed_candidate_retires_legacy_gateway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.shell(f'''STATE={tmp}
+                systemctl() {{ case "$1" in show) echo loaded;; is-active) return 0;; *) echo "$*";; esac; }}
+                stop_app_service() {{ echo "stop $2"; }}
+                retire_legacy_gateway
+            ''')
+            self.assertIn('stop betterframe-mediamtx.service', result.stdout)
+            self.assertIn('disable betterframe-mediamtx.service', result.stdout)
+
+    def test_pi_upgrade_retires_only_a_safe_legacy_gateway(self):
+        script = (ROOT/'deploy/scripts/setup-pi-kiosk.sh').read_text()
+        start = script.index('retire_pi_legacy_gateway() {')
+        function = script[start:script.index('\n}\n', start) + 3]
+        for pending, previously_pending, active, loaded, failure in [(False, False, True, True, False), (True, False, True, True, False),
+                    (False, True, True, True, False), (False, False, False, True, False), (False, False, True, False, False), (False, False, True, True, True)]:
+            with self.subTest(pending=pending, previously_pending=previously_pending, active=active, loaded=loaded, failure=failure), tempfile.TemporaryDirectory() as tmp:
+                marker = Path(tmp)/'pending.json'
+                if pending:
+                    marker.write_text('{}')
+                result = subprocess.run(['bash', '-c', f'''set -euo pipefail
+                    {function}
+                    systemctl() {{
+                        case "$1" in
+                            is-active) return {0 if active else 1};;
+                            show) echo {'loaded' if loaded else 'not-found'};;
+                            *) echo "$*"; return {1 if failure else 0};;
+                        esac
+                    }}
+                    retire_pi_legacy_gateway {shlex.quote(str(marker))} {int(previously_pending)}
+                    echo completed
+                '''], text=True, capture_output=True, check=True)
+                self.assertIn('completed', result.stdout)
+                self.assertEqual('disable --now betterframe-mediamtx.service' in result.stdout, not pending and not previously_pending and active and loaded)
+
     def test_start_success_requires_a_stable_process_after_reset(self):
         self.shell('''
             sleep() { :; }
@@ -692,53 +818,45 @@ printf '%s' "$answer" > "$TEST_INPUT"
             self.assertIn('Install, update, or repair', help_result.stdout)
 
 
-    def test_media_gateway_choice_is_remembered_and_can_be_changed(self):
+    def test_legacy_media_gateway_settings_migrate_to_native_simplevms(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)/'install'
-            config.write_text('kiosk desktop dev off\n')
+            config.write_text('kiosk desktop dev on\n')
             cmd = f'CONFIG={config}; load_settings; echo "$MEDIA_GATEWAY $MEDIA_SAVED"'
             self.assertEqual(self.shell(cmd).stdout.strip(), 'off 1')
-            self.assertEqual(self.shell(f'CONFIG={config}; parse_args --media-gateway on; load_settings; echo "$MEDIA_GATEWAY"').stdout.strip(), 'on')
+            self.assertNotEqual(self.shell(f'CONFIG={config}; parse_args --media-gateway on; load_settings', check=False).returncode, 0)
             config.write_text('kiosk desktop dev\n')
-            self.assertEqual(self.shell(cmd).stdout.strip(), 'on 0')
+            self.assertEqual(self.shell(cmd).stdout.strip(), 'off 0')
             self.assertNotEqual(self.shell(f'CONFIG={config}; parse_args --media-gateway invalid; load_settings', check=False).returncode, 0)
 
-    def test_mediamtx_bundle_matches_managed_images(self):
-        self.assertEqual(self.shell('echo "$MEDIAMTX_VERSION"').stdout.strip(), (ROOT/'deploy/mediamtx.version').read_text().strip())
-        self.assertEqual(self.shell('write_mediamtx_config').stdout, (ROOT/'deploy/mediamtx.yml').read_text())
-        unit = self.shell('INSTALL_USER=kiosk; USER_GROUP=kiosk; write_mediamtx_unit').stdout
-        self.assertIn('User=kiosk', unit)
-        self.assertIn('Restart=always', unit)
-        self.assertIn('ReadWritePaths=/var/lib/betterframe/recordings', unit)
-
-    def test_mediamtx_archive_integrity_and_member_safety(self):
-        import io
-        import tarfile
+    def test_pi_release_stages_existing_runtime_files(self):
+        workflow = (ROOT/'.github/workflows/build.yml').read_text()
+        block = workflow.split('      - name: Stage files for pi-gen\n', 1)[1].split('      - name: Build Pi image', 1)[0]
+        script = textwrap.dedent(block.split('        run: |\n', 1)[1]).replace('${{ inputs.channel }}', 'dev')
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'deploy'], cwd=ROOT).decode().split('\0')
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp)
-            archive = p/'gateway.tar.gz'
-            def make_archive(symlink=False):
-                with tarfile.open(archive, 'w:gz') as bundle:
-                    member = tarfile.TarInfo('mediamtx')
-                    if symlink:
-                        member.type = tarfile.SYMTYPE
-                        member.linkname = '/etc/passwd'
-                        bundle.addfile(member)
-                    else:
-                        data = b'gateway executable'
-                        member.size = len(data)
-                        bundle.addfile(member, io.BytesIO(data))
-                (p/'mediamtx-checksums').write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+'  gateway.tar.gz\n')
-            cmd = f'STAGING={p}; MEDIAMTX_ARCHIVE=gateway.tar.gz; verify_mediamtx_archive'
-            make_archive()
-            self.shell(cmd)
-            self.assertEqual((p/'mediamtx').read_bytes(), b'gateway executable')
-            archive.write_bytes(b'corrupted')
-            self.assertNotEqual(self.shell(cmd, check=False).returncode, 0)
-            (p/'mediamtx').unlink()
-            make_archive(symlink=True)
-            self.assertNotEqual(self.shell(cmd, check=False).returncode, 0)
-            self.assertFalse((p/'mediamtx').exists())
+            target = Path(tmp)
+            for name in filter(None, tracked):
+                destination = target/name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT/name, destination)
+            (target/'staging').mkdir()
+            for name in ['betterframe-kiosk', 'logo.png']:
+                (target/'staging'/name).write_bytes(b'build fixture')
+            result = subprocess.run(['bash', '-e', '-c', script], cwd=target, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            files = target/'deploy/pi-gen/stage-betterframe-client/01-install-kiosk/files'
+            self.assertEqual((files/'betterframe-kiosk').read_bytes(), b'build fixture')
+            self.assertTrue((files/'betterframe-trusted-cas.py').is_file())
+            self.assertFalse((files/'betterframe-mediamtx.service').exists())
+
+    def test_native_simplevms_replaces_bundled_gateway(self):
+        script = (ROOT/'setup.sh').read_text()
+        self.assertNotIn('download_mediamtx', script)
+        self.assertNotIn('install_mediamtx()', script)
+        self.assertIn('MEDIA_GATEWAY=off', script)
+        self.assertIn('stop_app_service system betterframe-mediamtx.service', script)
+        self.assertNotEqual(self.shell('parse_args --media-gateway on; load_settings', check=False).returncode, 0)
 
 
 if __name__ == '__main__':

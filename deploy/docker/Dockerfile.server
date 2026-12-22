@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 COPY server/package.json ./server/
 COPY nodered/package.json ./nodered/
 COPY tsconfig.base.json ./
@@ -22,6 +22,17 @@ COPY server ./server
 
 WORKDIR /app/server
 RUN npm run build
+
+# ---- Production dependencies ----
+# Install the original workspace lock on the same libc/Node base as runtime.
+# Preserve both dependency trees; merging them can mix files from different versions.
+FROM betterweb/service-base:9 AS production-dependencies
+
+WORKDIR /opt/betterframe
+COPY package.json package-lock.json .npmrc ./
+COPY server/package.json ./server/
+COPY nodered/package.json ./nodered/
+RUN npm ci --workspace=server --omit=dev
 
 # ---- Runtime ----
 FROM betterweb/service-base:9
@@ -35,13 +46,18 @@ RUN apk add --no-cache gettext ffmpeg
 
 RUN mkdir -p /var/lib/betterframe
 
-# Install plugin into BSB's node_modules (searched at /home/bsb/node_modules)
-# /mnt/bsb-plugins is a VOLUME in base image — writes lost at runtime
-COPY --from=builder /app/server/package.json /home/bsb/node_modules/betterframe/package.json
-COPY --from=builder /app/server/bsb-plugin.json /home/bsb/node_modules/betterframe/bsb-plugin.json
-COPY --from=builder /app/server/lib /home/bsb/node_modules/betterframe/lib
-COPY --from=builder /app/node_modules /home/bsb/node_modules/betterframe/node_modules
-COPY --from=builder /app/tsconfig.base.json /home/bsb/node_modules/betterframe/tsconfig.base.json
+# Retain npm's workspace layout under an isolated prefix. Node resolves the BSB
+# discovery link to the real server package and keeps root/server graphs separate.
+COPY --from=production-dependencies --chown=node:node /opt/betterframe/package.json /opt/betterframe/package.json
+COPY --from=production-dependencies --chown=node:node /opt/betterframe/package-lock.json /opt/betterframe/package-lock.json
+COPY --from=production-dependencies --chown=node:node /opt/betterframe/nodered/package.json /opt/betterframe/nodered/package.json
+COPY --from=production-dependencies --chown=node:node /opt/betterframe/node_modules /opt/betterframe/node_modules
+COPY --from=production-dependencies --chown=node:node /opt/betterframe/server/node_modules /opt/betterframe/server/node_modules
+COPY --from=builder --chown=node:node /app/server/package.json /opt/betterframe/server/package.json
+COPY --from=builder --chown=node:node /app/server/bsb-plugin.json /opt/betterframe/server/bsb-plugin.json
+COPY --from=builder --chown=node:node /app/server/lib /opt/betterframe/server/lib
+COPY --from=builder --chown=node:node /app/tsconfig.base.json /opt/betterframe/tsconfig.base.json
+RUN ln -s /opt/betterframe/server /home/bsb/node_modules/betterframe
 
 COPY sec-config.template.yaml /home/bsb/sec-config.template.yaml
 COPY LICENSE.md LICENSE-AGPL.txt LICENSE-COMMERCIAL.md /usr/share/licenses/betterframe/
@@ -55,4 +71,4 @@ ENV BSB_LIVE=true
 
 ENTRYPOINT ["/usr/local/bin/bf-entrypoint.sh"]
 
-EXPOSE 18080 18081 18082
+EXPOSE 18080 18081 18082 18083

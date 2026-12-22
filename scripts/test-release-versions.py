@@ -110,16 +110,10 @@ class ReleaseVersionTests(unittest.TestCase):
         with self.assertRaisesRegex(self.deployment.DeploymentError, "version label is missing or invalid"):
             self.deployment.prevent_stale_deployment(containers, self.commit, "1.2.3-beta.01")
 
-    def test_automatic_dev_release_handles_zero_leading_numeric_git_sha(self):
-        script = 'GITHUB_REF=refs/heads/master\ngit() { case "$1" in rev-parse) echo 0123456 ;; tag) echo v1.2.3 ;; *) return 1 ;; esac; }\n' + self.release
-        result, output = self.validate(script, "unused")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        version = "1.2.4-dev.g0123456"
-        self.assertIn(f"version={version}\n", output)
-        self.deployment.validate_inputs("v" + version, self.commit)
-        for validation in (self.android, self.easy1):
-            result, _ = self.validate(validation, version)
-            self.assertEqual(result.returncode, 0, result.stderr)
+    def test_branch_dispatch_cannot_generate_an_unsigned_release(self):
+        result, output = self.validate("GITHUB_REF=refs/heads/master\n" + self.release, "unused")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "")
 
 
 class FirmwareImportTests(unittest.TestCase):
@@ -129,9 +123,15 @@ class FirmwareImportTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/build.yml").read_text()
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow[workflow.index("jobs:"):], re.M | re.S))
         self.assertNotIn("/api/admin/firmware/import", jobs["binary"])
-        self.assertIn("actions/upload-artifact@v7", jobs["binary"])
+        self.assertRegex(
+            jobs["binary"],
+            r"actions/upload-artifact@[0-9a-f]{40} # v7",
+        )
         self.assertIn("/api/admin/firmware/import", jobs["firmware-import"])
-        self.assertIn("actions/download-artifact@v8", jobs["firmware-import"])
+        self.assertRegex(
+            jobs["firmware-import"],
+            r"actions/download-artifact@[0-9a-f]{40} # v8",
+        )
         for job in ("image", "x86-image", "firmware-import"):
             self.assertEqual(re.search(r"^    needs: (.+)$", jobs[job], re.M).group(1), "binary")
 

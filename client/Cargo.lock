@@ -195,6 +195,7 @@ dependencies = [
  "betterframe-client-core",
  "jni",
  "serde_json",
+ "tokio",
  "url",
 ]
 
@@ -206,6 +207,7 @@ dependencies = [
  "axum",
  "base64",
  "betterframe-client-core",
+ "cc",
  "dirs",
  "ed25519-dalek",
  "futures-util",
@@ -219,6 +221,7 @@ dependencies = [
  "hostname",
  "hyper-util",
  "md5",
+ "pkg-config",
  "rand",
  "regex",
  "reqwest",
@@ -249,10 +252,16 @@ dependencies = [
 name = "betterframe-client-core"
 version = "0.1.0"
 dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "semver",
  "serde",
  "serde_json",
+ "sha2",
+ "tokio",
  "url",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

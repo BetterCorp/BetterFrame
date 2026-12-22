@@ -1,0 +1,26 @@
+@font-face { font-family: Inter; src: url(inter.woff2); font-weight: 100 900 }
+body { margin: 0; color: #172945; background: #f3f7fa; font-family: Inter, Arial, sans-serif }
+header { display: flex; align-items: center; gap: 1.5vw; background: #063e50; color: white; font-size: 4vw; font-weight: 700; padding: 2.7vw 5vw }
+svg { width: 5vw; height: 5vw }
+small { margin-left: auto; font-size: 2.8vw; font-weight: 500 }
+main { padding: 3vw 5vw }
+h1 { margin: 0 0 2vw; font-size: 4.7vw; letter-spacing: -.04em }
+table { border-collapse: collapse; width: 100%; text-align: left; font-size: 2.9vw }
+th { color: #596c7f; font-size: 2.5vw }
+td, th { padding: 1.9vw 0; border-bottom: 1px solid #d5dfe6 }
+td:first-child { font-weight: 600 }
+td:last-child, th:last-child { text-align: right }
+span { background: #dce5ed; color: #30455f; border-radius: 1vw; padding: .6vw 1.5vw; font-weight: 600; font-size: 2.65vw }
+tr:first-child span { background: #cef2e5; color: #106451 }
+tr:nth-child(2) span { background: #d7e9ff; color: #19569b }
+@media (max-width: 380px) {
+  small, th:nth-child(2), td:nth-child(2) { display:none }
+  header, h1 { font-size: 5vw }
+  table, th, span { font-size: 3.6vw }
+  td, th { padding: 1.5vw 0 }
+}
+@media (max-width: 250px) {
+  tr:last-child:not(:first-child), th, td:last-child { display: none }
+  header, h1, table { font-size: max(12px, 6vw) }
+  td:nth-child(3) { text-align: right }
+}

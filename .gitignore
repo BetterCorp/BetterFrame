@@ -71,3 +71,7 @@ server/src/shared/db/MULTI_TENANT.md
 
 # BetterPortal generated contracts and types
 **/.bp-generated/
+# Native SimpleVMS plugin build output
+integrations/simplevms/**/bin/
+integrations/simplevms/**/obj/
+integrations/simplevms/**/__pycache__/

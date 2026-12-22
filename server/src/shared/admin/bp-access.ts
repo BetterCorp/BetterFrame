@@ -250,6 +250,14 @@ export async function withBpUserAccess<T>(
       return async (...args: unknown[]) => {
         if (name === "transact")
           return raw.transact(args[0] as () => Promise<unknown>);
+        if (name === "recordBpActivity") {
+          if (!["display.power.changed", "layout.changed"].includes(String(args[0])) || !["kiosks", "displays"].includes(String(args[1]))) throw missing();
+          await requireResource(args[1] as "kiosks" | "displays", args[2]);
+          const detail = args[3] as Record<string, unknown>;
+          for (const [field, table] of [["kioskId", "kiosks"], ["displayId", "displays"], ["layoutId", "layouts"]] as const)
+            if (detail[field]) await requireResource(table, detail[field]);
+          return call(name,args);
+        }
         if (name === "insertAudit") {
           const entry = args[0] as {
             actor_id: string;

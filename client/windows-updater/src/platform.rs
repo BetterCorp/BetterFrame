@@ -225,6 +225,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut *mut u16) {
         SetServiceStatus(handle, &status);
     }
     std::thread::spawn(crate::worker::run);
+    std::thread::spawn(crate::trust::run);
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
     }

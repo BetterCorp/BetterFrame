@@ -151,7 +151,7 @@ runtime:
 | Audio | PipeWire, then ALSA | Windows audio APIs |
 | GPIO | `gpiod` | unsupported |
 | OS update | RAUC A/B | unsupported until explicitly implemented |
-| Process supervision | systemd/cage | Windows service and user session |
+| Process supervision | systemd/Sway | Windows service and user session |
 
 Unsupported operations return a typed `unsupported` result. They must not be
 silently reported as successful.

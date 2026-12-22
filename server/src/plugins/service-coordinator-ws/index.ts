@@ -54,6 +54,7 @@ const ConfigSchema = av.object(
     ),
     host: av.string().default("127.0.0.1"),
     port: av.int().min(1).max(65535).default(18082),
+    noderedEnabled: av.bool().default(false),
     noderedUrl: av.string().minLength(1).default("http://127.0.0.1:1880"),
     dataDir: av.string().minLength(1).default("/var/lib/betterframe"),
     argon2Memory: av.int().min(8).default(65536),
@@ -86,165 +87,6 @@ export const EventSchemas = createEventSchemas({
   emitBroadcast: {},
   onBroadcast: {},
 });
-
-// ---- Connected kiosks -------------------------------------------------------
-
-const connectedKiosks = new KioskConnections<WebSocket>();
-const pendingRequests = new Map<string, {
-  kioskId: string;
-  socket: WebSocket;
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-  responseType?: "power-result";
-}>();
-
-// Admin debug subscribers: admin WS connections subscribed to a kiosk's
-// journal/terminal output. Keyed by kiosk id → set of admin WebSockets.
-const debugSubscribers = new Map<string, Set<WebSocket>>();
-
-function addDebugSubscriber(kioskId: string, adminWs: WebSocket): void {
-  let subs = debugSubscribers.get(kioskId);
-  if (!subs) { subs = new Set(); debugSubscribers.set(kioskId, subs); }
-  subs.add(adminWs);
-  adminWs.on("close", () => {
-    subs!.delete(adminWs);
-    if (subs!.size === 0) {
-      debugSubscribers.delete(kioskId);
-      sendToKiosk(kioskId, { type: "journal-stop" });
-      sendToKiosk(kioskId, { type: "terminal-close" });
-    }
-  });
-}
-
-function relayToDebugSubscribers(kioskId: string, message: string): void {
-  const subs = debugSubscribers.get(kioskId);
-  if (!subs) return;
-  for (const ws of subs) {
-    if (ws.readyState === WebSocket.OPEN) ws.send(message);
-  }
-}
-
-function parseCookieValue(header: string, name: string): string | null {
-  for (const pair of header.split(";")) {
-    const [k, ...rest] = pair.trim().split("=");
-    if (k?.trim() === name) return rest.join("=").trim() || null;
-  }
-  return null;
-}
-
-// Per-kiosk message queue: if kiosk is offline, buffer messages here.
-// Drain on reconnect. FIFO, cap at 100 messages per kiosk.
-const MESSAGE_QUEUE_CAP = 100;
-const offlineQueues = new Map<string, string[]>();
-
-function sendToKiosk(kioskId: string, message: object, queueWhenOffline = true): boolean {
-  const type = (message as Record<string, unknown>)["type"];
-  if (type === "standby" || type === "wake") {
-    // Power dispatch requires async validation and transport confirmation.
-    // Reject synchronous callers rather than reporting an unconfirmed result.
-    return false;
-  }
-  const k = connectedKiosks.get(kioskId);
-  const validateLayout = k?.validateViewerLayout;
-  if (validateLayout) {
-    const msg = message as Record<string, unknown>;
-    const layoutId = typeof msg["layout_id"] === "string" ? msg["layout_id"] : "";
-    if (!androidViewerCommandAllowed(message, new Set([layoutId]))) return false;
-    if (msg["type"] === "layout-switch") {
-      if (!k || k.ws.readyState !== WebSocket.OPEN) return false;
-      // The synchronous coordinator reports enqueueing; delivery happens only
-      // after current assignment validation, on the same authenticated socket.
-      void validateLayout(layoutId).then((allowed) => {
-        if (allowed && connectedKiosks.get(kioskId)?.ws === k.ws && k.ws.readyState === WebSocket.OPEN) k.ws.send(JSON.stringify(message));
-      }).catch(() => {});
-      return true;
-    }
-  }
-  const payload = JSON.stringify(message);
-  if (!k || k.ws.readyState !== WebSocket.OPEN) {
-    if (!queueWhenOffline) return false;
-    // Queue for later delivery.
-    let q = offlineQueues.get(kioskId);
-    if (!q) { q = []; offlineQueues.set(kioskId, q); }
-    q.push(payload);
-    if (q.length > MESSAGE_QUEUE_CAP) q.shift(); // FIFO eviction
-    return false;
-  }
-  try {
-    k.ws.send(payload);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function drainOfflineQueue(kioskId: string): void {
-  const q = offlineQueues.get(kioskId);
-  if (!q || q.length === 0) return;
-  const k = connectedKiosks.get(kioskId);
-  if (!k || k.ws.readyState !== WebSocket.OPEN) return;
-  for (const msg of q) {
-    try { sendToKiosk(kioskId, JSON.parse(msg), false); } catch { break; }
-  }
-  offlineQueues.delete(kioskId);
-}
-
-function requestKiosk<T = unknown>(kioskId: string, message: object, timeoutMs = 10000): Promise<T> {
-  const requestId = randomUUID();
-  return new Promise<T>((resolve, reject) => {
-    const connection = connectedKiosks.get(kioskId);
-    if (!connection || connection.ws.readyState !== WebSocket.OPEN) {
-      reject(new Error("kiosk is not connected"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      pendingRequests.delete(requestId);
-      reject(new Error("kiosk request timed out"));
-    }, timeoutMs);
-    pendingRequests.set(requestId, {
-      kioskId,
-      socket: connection.ws,
-      resolve: (value) => resolve(value as T),
-      reject,
-      timer,
-    });
-    const sent = sendToKiosk(kioskId, { ...message, request_id: requestId }, false);
-    if (!sent) {
-      clearTimeout(timer);
-      pendingRequests.delete(requestId);
-      reject(new Error("kiosk is not connected"));
-    }
-  });
-}
-
-function sendPowerToKiosk(kioskId: string, message: object): Promise<boolean> {
-  return withPowerStateLock(kioskId, () => dispatchPower(connectedKiosks, kioskId, message, 5_000, (connection, requestId) => {
-    const result = new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        pendingRequests.delete(requestId);
-        resolve(false);
-      }, 5_000);
-      pendingRequests.set(requestId, {
-        kioskId, socket: connection.ws, timer, responseType: "power-result",
-        resolve: (value) => resolve(value === true), reject: () => resolve(false),
-      });
-    });
-    return { result, cancel: () => {
-      const pending = pendingRequests.get(requestId);
-      if (pending) clearTimeout(pending.timer);
-      pendingRequests.delete(requestId);
-    } };
-  }));
-}
-
-function broadcastAll(message: object): void {
-  const type = (message as Record<string, unknown>)["type"];
-  for (const k of connectedKiosks.values()) {
-    if (type === "standby" || type === "wake") void sendPowerToKiosk(k.id, message);
-    else sendToKiosk(k.id, message, false);
-  }
-}
 
 // ---- Plugin -----------------------------------------------------------------
 
@@ -288,7 +130,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
       { info: (m) => obs.log.info(m as any, {}), warn: (m) => obs.log.warn(m as any, {}) },
     );
     const nodered = initNoderedBridge(
-      { baseUrl: noderedUrl },
+      { baseUrl: noderedUrl, enabled: this.config.noderedEnabled },
       { info: (m) => obs.log.info(m as any, {}), warn: (m) => obs.log.warn(m as any, {}) },
     );
     this.nodered = nodered;
@@ -485,6 +327,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
                 || msg["type"] === "operator-enrollment-response"
                 || msg["type"] === "operator-stations-response"
                 || msg["type"] === "operator-station-revoke-response"
+                || msg["type"] === "identify-displays-response"
               ) {
                 const requestId = typeof msg["request_id"] === "string" ? msg["request_id"] : "";
                 const pending = pendingRequests.get(requestId);
@@ -629,5 +472,164 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
       }
     });
     await this.dbClose?.();
+  }
+}
+
+// ---- Connected kiosks -------------------------------------------------------
+
+const connectedKiosks = new KioskConnections<WebSocket>();
+const pendingRequests = new Map<string, {
+  kioskId: string;
+  socket: WebSocket;
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  responseType?: "power-result";
+}>();
+
+// Admin debug subscribers: admin WS connections subscribed to a kiosk's
+// journal/terminal output. Keyed by kiosk id → set of admin WebSockets.
+const debugSubscribers = new Map<string, Set<WebSocket>>();
+
+function addDebugSubscriber(kioskId: string, adminWs: WebSocket): void {
+  let subs = debugSubscribers.get(kioskId);
+  if (!subs) { subs = new Set(); debugSubscribers.set(kioskId, subs); }
+  subs.add(adminWs);
+  adminWs.on("close", () => {
+    subs!.delete(adminWs);
+    if (subs!.size === 0) {
+      debugSubscribers.delete(kioskId);
+      sendToKiosk(kioskId, { type: "journal-stop" });
+      sendToKiosk(kioskId, { type: "terminal-close" });
+    }
+  });
+}
+
+function relayToDebugSubscribers(kioskId: string, message: string): void {
+  const subs = debugSubscribers.get(kioskId);
+  if (!subs) return;
+  for (const ws of subs) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(message);
+  }
+}
+
+function parseCookieValue(header: string, name: string): string | null {
+  for (const pair of header.split(";")) {
+    const [k, ...rest] = pair.trim().split("=");
+    if (k?.trim() === name) return rest.join("=").trim() || null;
+  }
+  return null;
+}
+
+// Per-kiosk message queue: if kiosk is offline, buffer messages here.
+// Drain on reconnect. FIFO, cap at 100 messages per kiosk.
+const MESSAGE_QUEUE_CAP = 100;
+const offlineQueues = new Map<string, string[]>();
+
+function sendToKiosk(kioskId: string, message: object, queueWhenOffline = true): boolean {
+  const type = (message as Record<string, unknown>)["type"];
+  if (type === "standby" || type === "wake") {
+    // Power dispatch requires async validation and transport confirmation.
+    // Reject synchronous callers rather than reporting an unconfirmed result.
+    return false;
+  }
+  const k = connectedKiosks.get(kioskId);
+  const validateLayout = k?.validateViewerLayout;
+  if (validateLayout) {
+    const msg = message as Record<string, unknown>;
+    const layoutId = typeof msg["layout_id"] === "string" ? msg["layout_id"] : "";
+    if (!androidViewerCommandAllowed(message, new Set([layoutId]))) return false;
+    if (msg["type"] === "layout-switch") {
+      if (!k || k.ws.readyState !== WebSocket.OPEN) return false;
+      // The synchronous coordinator reports enqueueing; delivery happens only
+      // after current assignment validation, on the same authenticated socket.
+      void validateLayout(layoutId).then((allowed) => {
+        if (allowed && connectedKiosks.get(kioskId)?.ws === k.ws && k.ws.readyState === WebSocket.OPEN) k.ws.send(JSON.stringify(message));
+      }).catch(() => {});
+      return true;
+    }
+  }
+  const payload = JSON.stringify(message);
+  if (!k || k.ws.readyState !== WebSocket.OPEN) {
+    if (!queueWhenOffline) return false;
+    // Queue for later delivery.
+    let q = offlineQueues.get(kioskId);
+    if (!q) { q = []; offlineQueues.set(kioskId, q); }
+    q.push(payload);
+    if (q.length > MESSAGE_QUEUE_CAP) q.shift(); // FIFO eviction
+    return false;
+  }
+  try {
+    k.ws.send(payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function drainOfflineQueue(kioskId: string): void {
+  const q = offlineQueues.get(kioskId);
+  if (!q || q.length === 0) return;
+  const k = connectedKiosks.get(kioskId);
+  if (!k || k.ws.readyState !== WebSocket.OPEN) return;
+  for (const msg of q) {
+    try { sendToKiosk(kioskId, JSON.parse(msg), false); } catch { break; }
+  }
+  offlineQueues.delete(kioskId);
+}
+
+function requestKiosk<T = unknown>(kioskId: string, message: object, timeoutMs = 10000): Promise<T> {
+  const requestId = randomUUID();
+  return new Promise<T>((resolve, reject) => {
+    const connection = connectedKiosks.get(kioskId);
+    if (!connection || connection.ws.readyState !== WebSocket.OPEN) {
+      reject(new Error("kiosk is not connected"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      pendingRequests.delete(requestId);
+      reject(new Error("kiosk request timed out"));
+    }, timeoutMs);
+    pendingRequests.set(requestId, {
+      kioskId,
+      socket: connection.ws,
+      resolve: (value) => resolve(value as T),
+      reject,
+      timer,
+    });
+    const sent = sendToKiosk(kioskId, { ...message, request_id: requestId }, false);
+    if (!sent) {
+      clearTimeout(timer);
+      pendingRequests.delete(requestId);
+      reject(new Error("kiosk is not connected"));
+    }
+  });
+}
+
+function sendPowerToKiosk(kioskId: string, message: object): Promise<boolean> {
+  return withPowerStateLock(kioskId, () => dispatchPower(connectedKiosks, kioskId, message, 5_000, (connection, requestId) => {
+    const result = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingRequests.delete(requestId);
+        resolve(false);
+      }, 5_000);
+      pendingRequests.set(requestId, {
+        kioskId, socket: connection.ws, timer, responseType: "power-result",
+        resolve: (value) => resolve(value === true), reject: () => resolve(false),
+      });
+    });
+    return { result, cancel: () => {
+      const pending = pendingRequests.get(requestId);
+      if (pending) clearTimeout(pending.timer);
+      pendingRequests.delete(requestId);
+    } };
+  }));
+}
+
+function broadcastAll(message: object): void {
+  const type = (message as Record<string, unknown>)["type"];
+  for (const k of connectedKiosks.values()) {
+    if (type === "standby" || type === "wake") void sendPowerToKiosk(k.id, message);
+    else sendToKiosk(k.id, message, false);
   }
 }

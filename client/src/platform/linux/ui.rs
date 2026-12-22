@@ -1,14 +1,23 @@
+#[path = "identify_displays.rs"]
+mod identify_displays;
 #[path = "smart_url.rs"]
 mod smart_url;
+#[path = "web_actions.rs"]
+mod web_actions;
+#[path = "web_policy.rs"]
+mod web_policy;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use url::Url;
 
+static HEARTBEAT_LOCK: Mutex<()> = Mutex::new(());
+static GTK_OUTPUTS: Mutex<Vec<GtkOutput>> = Mutex::new(Vec::new());
 static FIRMWARE_LOCK: Mutex<()> = Mutex::new(());
 static OS_UPDATE_LOCK: Mutex<()> = Mutex::new(());
 static FIRMWARE_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -20,6 +29,7 @@ static BOOT_AUDIO_DEFAULT_APPLIED: AtomicBool = AtomicBool::new(false);
 /// read from heartbeat thread. CURRENT_BUNDLE is thread-local so background
 /// threads can't see it.
 static BUNDLE_VERSION: Mutex<Option<String>> = Mutex::new(None);
+static NEXT_FOCUS_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn set_reported_bundle_version(version: &str) {
     if let Ok(mut v) = BUNDLE_VERSION.lock() {
@@ -75,6 +85,7 @@ struct FocusOverride {
 }
 
 pub use crate::core::commands::OperatorFocusRequest;
+pub use identify_displays::IdentifyDisplaysCommand;
 
 #[derive(Clone)]
 struct WebCellPos {
@@ -126,6 +137,7 @@ type PoolKey = (String, char);
 /// page state, JS execution, and avoids a full reload.
 struct WebEntry {
     smart_url: Option<smart_url::Controller>,
+    actions: Option<web_actions::Actions>,
     webview: webkit6::WebView,
     state: WarmthState,
     cooling_until: Option<Instant>,
@@ -146,6 +158,8 @@ struct WebEventMeta {
     display_id: String,
     view_id: Option<String>,
     entity_id: Option<String>,
+    actions: Option<crate::bundle::WebActions>,
+    web_permissions: Option<crate::bundle::WebPermissions>,
 }
 
 thread_local! {
@@ -180,6 +194,7 @@ thread_local! {
 }
 
 const APP_ID: &str = "cloud.betterportal.frame";
+const PAIRING_CODE_FONT_SIZE_PX: u32 = 72;
 const BETTERFRAME_LOGO_PNG: &[u8] = include_bytes!("../../../assets/betterframe-logo-dark.png");
 const BETTERFRAME_MARK_PNG: &[u8] = include_bytes!("../../../assets/betterframe-mark.png");
 
@@ -218,12 +233,19 @@ fn activate(app: &Application) {
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    identify_displays::install_style(&WidgetExt::display(&pairing_window));
 
     hide_cursor_on(&pairing_window);
     show_logo(&pairing_window);
-    pairing_window.present();
+    let background = !std::path::Path::new("/etc/betterframe/os-version").exists()
+        && server::load_cached_bundle().is_some_and(|bundle| bundle.normalized_displays().is_empty());
+    if !background { pairing_window.present(); }
 
     let (tx, rx) = mpsc::channel::<WorkerMsg>();
+    let (topology_tx, topology_rx) = mpsc::sync_channel(1);
+    let monitors = WidgetExt::display(&pairing_window).monitors();
+    cache_gtk_outputs(&monitors);
+    watch_monitor_changes(&monitors, tx.clone());
 
     let recovery_tx = tx.clone();
     std::thread::spawn(move || loop {
@@ -365,6 +387,7 @@ fn activate(app: &Application) {
         // Render cached content before any network request so a paired kiosk
         // starts immediately while its server is unavailable or rebooting.
         let _ = tx.send(WorkerMsg::StartupStatus("Loading cached content".into()));
+        crate::linux_hostname_overrides::restore(&server);
         let cached = server::load_cached_bundle();
         if let Some(bundle) = &cached {
             info!("boot: rendering cached bundle");
@@ -430,39 +453,47 @@ fn activate(app: &Application) {
             operator_auth: crate::operator_console::shared_auth(),
         });
         if let Some(bundle) = server::load_cached_bundle() {
-            local_server::sync_simple_vms(&bundle);
         }
 
         // Spawn WS client in a separate thread for live updates
         let server_ws = server.clone();
         let key_ws = key.clone();
         let (ws_tx, ws_rx) = mpsc::channel::<ServerMsg>();
+        let identify_tx = tx.clone();
         let tx_for_reload = tx.clone();
         let server_for_reload = server.clone();
         let key_for_reload = key.clone();
 
         std::thread::spawn(move || {
-            ws_client::run(&server_ws, &key_ws, ws_tx);
+            ws_client::run(&server_ws, &key_ws, ws_tx, identify_tx);
         });
 
-        // Background retry thread: if we couldn't fetch a live bundle on boot,
-        // retry with capped exponential backoff while keeping the saved identity.
+        // Disabled keys cannot reconnect to WS, but still receive empty bundles
+        // over HTTP. Connected sessions use pushes plus a five-minute check for
+        // missed/failed reloads; disconnected sessions check every 20 seconds.
         let retry_tx = tx.clone();
         let retry_server = server.clone();
         let retry_key = key.clone();
         std::thread::spawn(move || {
             let mut backoff_secs: u64 = 10;
+            let mut last_fetch: Option<Instant> = None;
             loop {
                 std::thread::sleep(Duration::from_secs(backoff_secs));
+                if ws_client::connected() && last_fetch.is_some_and(|at| at.elapsed() < Duration::from_secs(300)) {
+                    backoff_secs = 20; continue;
+                }
+                last_fetch = Some(Instant::now());
                 if let Some(b) = server::fetch_bundle(&retry_server, &retry_key) {
-                    info!("offline-retry: fresh bundle fetched, rendering");
-                    set_reported_bundle_version(&b.version);
-                    let _ = retry_tx.send(WorkerMsg::RenderBundle(
-                        b,
-                        retry_server.clone(),
-                        retry_key.clone(),
-                    ));
-                    return;
+                    let changed = BUNDLE_VERSION.lock().map(|mut version| {
+                        if version.as_deref() == Some(&b.version) { false }
+                        else { *version = Some(b.version.clone()); true }
+                    }).unwrap_or(true);
+                    if changed {
+                        info!("offline-retry: changed bundle fetched, rendering");
+                        let _ = retry_tx.send(WorkerMsg::RenderBundle(b, retry_server.clone(), retry_key.clone()));
+                    }
+                    backoff_secs = 20;
+                    continue;
                 }
                 backoff_secs = (backoff_secs * 2).min(300);
             }
@@ -472,12 +503,12 @@ fn activate(app: &Application) {
         std::thread::spawn(move || {
             for msg in ws_rx {
                 match msg {
+                    ServerMsg::WebAction(request) => { let _ = tx_for_reload.send(WorkerMsg::WebAction(request)); }
                     ServerMsg::ReloadBundle => {
                         info!("reloading bundle");
                         match server::fetch_bundle(&server_for_reload, &key_for_reload) {
                             Some(bundle) => {
                                 set_reported_bundle_version(&bundle.version);
-                                local_server::sync_simple_vms(&bundle);
                                 let _ = tx_for_reload.send(WorkerMsg::RenderBundle(
                                     bundle,
                                     server_for_reload.clone(),
@@ -614,7 +645,12 @@ fn activate(app: &Application) {
                 info!("auto-update: outside configured update window");
             }
             maybe_refresh_onvif(&server, &key);
-            std::thread::sleep(std::time::Duration::from_secs(60));
+            let next_heartbeat = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < next_heartbeat
+                && topology_rx.recv_timeout(next_heartbeat.saturating_duration_since(Instant::now())).is_ok()
+            {
+                send_heartbeat_now(&server, &key);
+            }
         }
     });
 
@@ -635,6 +671,24 @@ fn activate(app: &Application) {
     gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         while let Ok(msg) = rx.try_recv() {
             match msg {
+                WorkerMsg::ReconcileDisplays => {
+                    let bundle = CURRENT_BUNDLE.with(|bundle| bundle.borrow().clone());
+                    let auth = CURRENT_AUTH.with(|auth| auth.borrow().clone());
+                    if let (Some(bundle), Some((server, key))) = (bundle, auth) {
+                        render_bundle(&app_clone, &pairing_window_clone, bundle, &server, &key);
+                    } else {
+                        cache_gtk_outputs(&WidgetExt::display(&pairing_window_clone).monitors());
+                    }
+                    let _ = topology_tx.try_send(());
+                }
+                WorkerMsg::LocalApi(request) => local_api_command(request),
+                WorkerMsg::WebAction(request) => invoke_web_action(request),
+                WorkerMsg::IdentifyDisplays(command, reply) => {
+                    if !reply.is_closed() {
+                        let count = identify_displays::set(&app_clone, &pairing_window_clone, command);
+                        let _ = reply.send(count);
+                    }
+                }
                 WorkerMsg::StartupStatus(action) => {
                     show_startup_status(&pairing_window_clone, &action)
                 }
@@ -680,11 +734,17 @@ fn activate(app: &Application) {
                 WorkerMsg::UpdateProgress(progress) => show_update_banner(progress),
             }
         }
+        identify_displays::expire(Instant::now());
+        local_api_publish(false);
         gtk::glib::ControlFlow::Continue
     });
 }
 
 pub enum WorkerMsg {
+    ReconcileDisplays,
+    LocalApi(crate::local_server::api::UiCommand),
+    WebAction(crate::core::commands::WebActionRequest),
+    IdentifyDisplays(IdentifyDisplaysCommand, tokio::sync::oneshot::Sender<usize>),
     StartupStatus(String),
     ReadyStartupStatus(String),
     ShowPairingCode(String),
@@ -710,21 +770,16 @@ pub enum WorkerMsg {
     UpdateProgress(Option<(String, u8)>),
 }
 
+/// Resolve the live connector; editable display names are not hardware targets.
 fn output_name_for_display(display_id: &str) -> Option<String> {
-    CURRENT_BUNDLE.with(|b| {
-        b.borrow()
-            .as_ref()
-            .and_then(|bundle| {
-                bundle
-                    .normalized_displays()
-                    .into_iter()
-                    .find(|d| d.id == display_id)
-            })
-            .map(|d| d.name)
-    })
+    DISPLAYS.with(|states| states.borrow().get(display_id)
+        .and_then(|st| st.window.surface().and_then(|surface|
+            gtk::prelude::WidgetExt::display(&st.window).monitor_at_surface(&surface)))
+        .and_then(|monitor| monitor.connector()).map(|s| s.to_string()))
 }
 
 fn standby_display(display_id: Option<&str>) {
+    identify_displays::hide();
     DISPLAYS.with(|ds| {
         for (id, st) in ds.borrow_mut().iter_mut() {
             if display_id.is_none_or(|wanted| wanted == id) {
@@ -734,22 +789,22 @@ fn standby_display(display_id: Option<&str>) {
         }
     });
     recompute_global_state();
-    if let Some(output) = display_id.and_then(output_name_for_display) {
-        cec::standby_output(&output);
-    } else {
-        cec::standby();
+    match display_id {
+        Some(id) => { if let Some(output) = output_name_for_display(id) { cec::standby_output(&output); } }
+        None => cec::standby(),
     }
 }
 
 /// Replace the whole layout, including webviews and labels. The tick callback is
 /// owned by this widget and stops when the sleep screen is detached on wake.
 fn build_sleep_screen(display_id: &str) -> gtk::Widget {
+    let overlay = gtk::Overlay::new();
+    overlay.add_css_class("bf-sleep-screen");
+    add_css(&overlay, ".bf-sleep-screen { background-color: #000; }");
     let surface = gtk::Fixed::new();
     surface.set_hexpand(true);
     surface.set_vexpand(true);
     surface.set_overflow(gtk::Overflow::Hidden);
-    surface.add_css_class("bf-sleep-screen");
-    add_css(&surface, ".bf-sleep-screen { background-color: #000; }");
     let logo = logo_picture(BETTERFRAME_LOGO_PNG, 240, 59, "sleep-logo");
     logo.set_opacity(0.07);
     surface.put(&logo, 0.0, 0.0);
@@ -781,15 +836,15 @@ fn build_sleep_screen(display_id: &str) -> gtk::Widget {
     let id = display_id.to_owned();
     click.connect_pressed(move |_, _, _, _| wake_display(Some(&id)));
     surface.add_controller(click);
-    surface.upcast()
+    overlay.set_child(Some(&surface));
+    overlay.upcast()
 }
 
 fn wake_display(display_id: Option<&str>) {
+    identify_displays::hide();
     if let Some(display_id) = display_id {
         if let Some(output_name) = output_name_for_display(display_id) {
             cec::wake_output(&output_name);
-        } else {
-            cec::wake();
         }
         DISPLAYS.with(|ds| {
             if let Some(st) = ds.borrow_mut().get_mut(display_id) {
@@ -834,21 +889,24 @@ fn render_current_layouts(display_id: Option<&str>) {
 
 /// Reset activity timer for one display. If asleep, wake it.
 fn mark_activity(display_id: &str) {
-    DISPLAYS.with(|ds| {
+    let awakened = DISPLAYS.with(|ds| {
         if let Some(st) = ds.borrow_mut().get_mut(display_id) {
             st.last_activity = Instant::now();
             if st.is_asleep {
                 info!("activity while asleep → waking display {display_id}");
-                if let Some(output_name) = output_name_for_display(display_id) {
-                    cec::wake_output(&output_name);
-                } else {
-                    cec::wake();
-                }
                 st.is_asleep = false;
                 st.window.set_child(Some(&st.content_overlay));
+                return true;
             }
         }
+        false
     });
+    if awakened {
+        identify_displays::hide();
+        if let Some(output_name) = output_name_for_display(display_id) {
+            cec::wake_output(&output_name);
+        }
+    }
 }
 
 fn delayed_heartbeat(server_url: &str, kiosk_key: &str) {
@@ -861,8 +919,11 @@ fn delayed_heartbeat(server_url: &str, kiosk_key: &str) {
 }
 
 fn send_heartbeat_now(server_url: &str, kiosk_key: &str) -> bool {
+    // Read topology after acquiring the lock so concurrent heartbeat triggers
+    // cannot deliver an older inventory after a newer one.
+    let _guard = HEARTBEAT_LOCK.lock().unwrap();
     let bundle_version = BUNDLE_VERSION.lock().ok().and_then(|v| v.clone());
-    let raw_displays = query_displays();
+    let raw_displays = query_display_topology().outputs;
     let bundle_displays = CURRENT_BUNDLE
         .with(|b| b.borrow().as_ref().map(|b| b.normalized_displays()))
         .unwrap_or_default();
@@ -870,15 +931,8 @@ fn send_heartbeat_now(server_url: &str, kiosk_key: &str) -> bool {
         .into_iter()
         .enumerate()
         .map(|(index, (name, width_px, height_px))| {
-            let bundle_id = bundle_displays
-                .get(index)
-                .map(|d| d.id.clone())
-                .or_else(|| {
-                    bundle_displays
-                        .iter()
-                        .find(|d| d.name == name)
-                        .map(|d| d.id.clone())
-                });
+            let bundle_id = crate::core::layout::resolve_physical_display(&bundle_displays, &name, index)
+                .map(|display| display.id.clone());
             let power_state = bundle_id
                 .as_deref()
                 .and_then(|id| DISPLAYS.with(|ds| ds.borrow().get(id).map(|st| st.is_asleep)))
@@ -1327,12 +1381,50 @@ fn maybe_refresh_onvif(server_url: &str, kiosk_key: &str) {
 
 /// Install the once-per-second watchdog that enforces idle/sleep timeouts
 /// per display. Safe to call multiple times — installs at most once.
+fn refresh_content_network() {
+    use crate::core::hostname_policy::HostnameRoutes;
+    use crate::desktop_hostnames::{active_routes, camera_hostname, proxy_address};
+    thread_local! {
+        static APPLIED_PROXY: Cell<Option<std::net::SocketAddr>> = const { Cell::new(None) };
+        static APPLIED_ROUTES: RefCell<HostnameRoutes> = RefCell::new(HostnameRoutes::default());
+    }
+
+    let proxy = proxy_address();
+    if APPLIED_PROXY.with(|previous| previous.replace(proxy)) != proxy {
+        if let Some(session) = webkit6::NetworkSession::default() {
+            web_policy::apply_hostname_proxy(&session, proxy);
+        }
+        WARM_WEBVIEWS.with(|views| {
+            for entry in views.borrow().values() {
+                if let Some(session) = webkit6::prelude::WebViewExt::network_session(&entry.webview) {
+                    web_policy::apply_hostname_proxy(&session, proxy);
+                }
+            }
+        });
+    }
+
+    let routes = active_routes();
+    APPLIED_ROUTES.with(|previous| {
+        if *previous.borrow() == routes { return; }
+        let old_routes = previous.replace(routes.clone());
+        WARM_CAMERAS.with(|cameras| {
+            for entry in cameras.borrow().values() {
+                let Some(hostname) = camera_hostname(&entry.pipeline) else { continue; };
+                if old_routes.destination(&hostname) != routes.destination(&hostname) {
+                    pipeline::restart(&entry.pipeline, &entry.last_buffer_at, &entry.stream_status, &entry.pipeline_stats);
+                }
+            }
+        });
+    });
+}
+
 fn install_idle_watchdog() {
     if WATCHDOG_INSTALLED.with(|c| c.get()) {
         return;
     }
     WATCHDOG_INSTALLED.with(|c| c.set(true));
     gtk::glib::timeout_add_local(Duration::from_secs(1), move || {
+        refresh_content_network();
         // Drop any pipelines / webviews whose cooling window has elapsed.
         expire_cooling_pipelines();
         expire_cooling_webviews();
@@ -1364,7 +1456,7 @@ fn install_idle_watchdog() {
                 if st.is_asleep || terminal_prompt_on_display(display_id) {
                     continue;
                 }
-                let sleep_to = d.sleep_timeout_seconds;
+                let sleep_to = if identify_displays::is_active() { 0 } else { d.sleep_timeout_seconds };
                 let elapsed = st.last_activity.elapsed();
                 let default_id = d.default_layout_id.clone();
                 let current_layout = st
@@ -1422,32 +1514,173 @@ fn install_idle_watchdog() {
     });
 }
 
-/// Query connected DRM displays from sysfs. Returns (name, width, height).
-/// Reads /sys/class/drm/*/status and /sys/class/drm/*/modes.
-fn query_displays() -> Vec<(String, u32, u32)> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let path = entry.path();
-        let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
-        if status.trim() != "connected" {
-            continue;
+#[derive(Clone)]
+struct GtkOutput {
+    connector: Option<String>,
+    width: u32,
+    height: u32,
+}
+
+fn monitor_connector(monitor: &gtk::gdk::Monitor, index: usize) -> String {
+    monitor.connector().map_or_else(|| format!("Display-{}", index + 1), |name| name.to_string())
+}
+
+fn watch_monitor_changes(monitors: &gtk::gio::ListModel, tx: mpsc::Sender<WorkerMsg>) {
+    let pending = Rc::new(Cell::new(false));
+    let schedule = move || {
+        if pending.replace(true) {
+            return;
         }
-        let modes = std::fs::read_to_string(path.join("modes")).unwrap_or_default();
-        let Some((w, h)) = modes.lines().find_map(parse_drm_mode) else {
+        let pending = pending.clone();
+        let tx = tx.clone();
+        // Wayland can publish the list entry before its properties arrive.
+        gtk::glib::timeout_add_local_once(Duration::from_millis(100), move || {
+            pending.set(false);
+            let _ = tx.send(WorkerMsg::ReconcileDisplays);
+        });
+    };
+    let watch = {
+        let schedule = schedule.clone();
+        move |monitor: gtk::gdk::Monitor| {
+            let schedule = schedule.clone();
+            monitor.connect_notify_local(None, move |_, property| {
+                if matches!(property.name(), "connector" | "geometry" | "scale" | "scale-factor") {
+                    schedule();
+                }
+            });
+        }
+    };
+    for monitor in monitors.iter::<gtk::gdk::Monitor>().flatten() {
+        watch(monitor);
+    }
+    monitors.connect_items_changed(move |monitors, position, _, added| {
+        for index in position..position + added {
+            if let Some(monitor) = monitors.item(index).and_downcast::<gtk::gdk::Monitor>() {
+                watch(monitor);
+            }
+        }
+        schedule();
+    });
+}
+
+fn cache_gtk_outputs(monitors: &gtk::gio::ListModel) {
+    let outputs = monitors.iter::<gtk::gdk::Monitor>().flatten().map(|monitor| {
+        let geometry = monitor.geometry();
+        let scale = monitor.scale();
+        GtkOutput {
+            connector: monitor.connector().map(|name| name.to_string()),
+            width: (f64::from(geometry.width()) * scale).round() as u32,
+            height: (f64::from(geometry.height()) * scale).round() as u32,
+        }
+    }).collect();
+    *GTK_OUTPUTS.lock().unwrap() = outputs;
+}
+
+struct DisplayTopology {
+    outputs: Vec<(String, u32, u32)>,
+    monitor_names: Vec<Option<String>>,
+}
+
+/// DRM tracks physical connections even while an output is in standby.
+/// GTK also exposes virtual outputs that have no DRM port.
+fn query_display_topology() -> DisplayTopology {
+    let gtk_outputs = GTK_OUTPUTS.lock().unwrap().clone();
+    read_display_topology(std::path::Path::new("/sys/class/drm"), &gtk_outputs)
+}
+
+fn read_display_topology(root: &std::path::Path, gtk_outputs: &[GtkOutput]) -> DisplayTopology {
+    let mut disconnected = std::collections::HashSet::new();
+    let mut outputs = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(status) = fs::read_to_string(path.join("status")) else { continue; };
+            let filename = entry.file_name();
+            let filename = filename.to_string_lossy();
+            let name = filename.split_once('-').map_or(filename.as_ref(), |(_, name)| name);
+            match status.trim() {
+                "connected" => {}
+                "disconnected" => {
+                    disconnected.insert(normalized_output_name(name));
+                    continue;
+                }
+                _ => continue,
+            }
+            let modes = fs::read_to_string(path.join("modes")).unwrap_or_default();
+            let (width, height) = modes.lines().find_map(parse_drm_mode).unwrap_or_default();
+            outputs.push((name.to_owned(), width, height));
+        }
+    }
+    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    resolve_display_topology(outputs, &disconnected, gtk_outputs)
+}
+
+fn resolve_display_topology(
+    mut outputs: Vec<(String, u32, u32)>,
+    disconnected: &std::collections::HashSet<String>,
+    gtk_outputs: &[GtkOutput],
+) -> DisplayTopology {
+    let mut unused_ports: Vec<_> = (0..outputs.len()).collect();
+    let mut monitor_names = vec![None; gtk_outputs.len()];
+    let mut anonymous = Vec::new();
+    for (index, monitor) in gtk_outputs.iter().enumerate() {
+        let Some(name) = monitor.connector.as_ref() else {
+            if monitor.width > 0 && monitor.height > 0 {
+                anonymous.push(index);
+            }
             continue;
         };
-        let clean_name = name
-            .split_once('-')
-            .map(|(_, rest)| rest.to_string())
-            .unwrap_or(name);
-        out.push((clean_name, w, h));
+        let normalized = normalized_output_name(name);
+        if let Some(port) = unused_ports.iter().position(|&port| normalized_output_name(&outputs[port].0) == normalized) {
+            let (connector, width, height) = &mut outputs[unused_ports.remove(port)];
+            monitor_names[index] = Some(connector.clone());
+            if (*width, *height) == (0, 0) {
+                (*width, *height) = (monitor.width, monitor.height);
+            }
+        } else if !disconnected.contains(&normalized) {
+            monitor_names[index] = Some(name.clone());
+            outputs.push((name.clone(), monitor.width, monitor.height));
+        }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+
+    // Older compositors can omit connector names. Match available modes
+    // first, then use the same ordering as legacy physical assignments.
+    anonymous.retain(|&index| {
+        let monitor = &gtk_outputs[index];
+        let port = unused_ports.iter().position(|&port| {
+            let (_, width, height) = outputs[port];
+            (width, height) == (monitor.width, monitor.height) && width > 0 && height > 0
+        });
+        if let Some(port) = port {
+            monitor_names[index] = Some(outputs[unused_ports.remove(port)].0.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let assigned_count = anonymous.len().min(unused_ports.len());
+    for (&index, port) in anonymous.iter().zip(unused_ports) {
+        let (connector, width, height) = &mut outputs[port];
+        monitor_names[index] = Some(connector.clone());
+        if (*width, *height) == (0, 0) {
+            (*width, *height) = (gtk_outputs[index].width, gtk_outputs[index].height);
+        }
+    }
+    let reserved_names: std::collections::HashSet<_> = outputs.iter()
+        .map(|(name, _, _)| normalized_output_name(name)).collect();
+    let mut ordinal = 1;
+    for index in anonymous.into_iter().skip(assigned_count) {
+        let mut name = format!("Display-{ordinal}");
+        while reserved_names.contains(&name) {
+            ordinal += 1;
+            name = format!("Display-{ordinal}");
+        }
+        ordinal += 1;
+        monitor_names[index] = Some(name.clone());
+        outputs.push((name, gtk_outputs[index].width, gtk_outputs[index].height));
+    }
+    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    DisplayTopology { outputs, monitor_names }
 }
 
 fn parse_drm_mode(mode: &str) -> Option<(u32, u32)> {
@@ -1529,7 +1762,9 @@ fn show_pairing_code(window: &ApplicationWindow, code: &str, status: &str) {
     code_label.set_widget_name("betterframe-pairing-code");
     add_css(
         &code_label,
-        ".code { font-size: 72px; color: #fff; font-weight: 700; letter-spacing: 12px; font-family: monospace; }",
+        &format!(
+            ".code {{ font-size: {PAIRING_CODE_FONT_SIZE_PX}px; color: #fff; font-weight: 700; letter-spacing: 12px; font-family: monospace; }}"
+        ),
     );
     code_label.add_css_class("code");
 
@@ -1622,6 +1857,9 @@ fn render_comparison_bundle(bundle: &KioskBundle, decrypt_key: Option<&str>) -> 
         .chain(comparable.layouts.iter_mut())
     {
         for cell in &mut layout.cells {
+            if let Some(actions) = &mut cell.web_actions {
+                for step in actions.on_load.iter_mut().chain(actions.groups.values_mut().flatten()) { normalize(&mut step.value_encrypted); }
+            }
             if let Some(smart) = &mut cell.smart_url {
                 for step in &mut smart.steps {
                     normalize(&mut step.value_encrypted);
@@ -1647,6 +1885,46 @@ fn can_preserve_display(state: &DisplayState, previous: &KioskBundle, next: &Kio
     )
 }
 
+fn normalized_output_name(name: &str) -> String {
+    name.rsplit(": ").next().unwrap_or(name).replace("HDMI-A-", "HDMI-")
+}
+
+fn current_output_index(name: &str, names: &[String]) -> Option<usize> {
+    let target = normalized_output_name(name);
+    names.iter().position(|native| normalized_output_name(native) == target)
+}
+
+fn assigned_output(display: &crate::bundle::BundleDisplayWithLayouts, native: &[String], legacy_index: usize) -> Option<String> {
+    let name=display.native_name.as_deref().unwrap_or(&display.name);
+    if let Some(index)=current_output_index(name,native) { return native.get(index).cloned(); }
+    let connector_suffix=name.rsplit('-').next().is_some_and(|part|!part.is_empty() && part.bytes().all(|byte|byte.is_ascii_digit()));
+    let old_connector=display.native_name.is_some() || (connector_suffix && ["HDMI-","DP-","eDP-","DVI-","VGA-","LVDS-","DSI-","Virtual-"].iter().any(|prefix| name.starts_with(prefix)));
+    if old_connector { return None; }
+    native.get(display.physical_index.unwrap_or(legacy_index)).cloned()
+}
+
+fn assigned_monitor<'a>(
+    display: &BundleDisplayWithLayouts,
+    monitors: &'a [gtk::gdk::Monitor],
+    native: &[String],
+    monitor_names: &[Option<String>],
+    legacy_index: usize,
+) -> Option<&'a gtk::gdk::Monitor> {
+    let target = normalized_output_name(&assigned_output(display, native, legacy_index)?);
+    let index = monitor_names.iter().position(|name| {
+        name.as_deref().is_some_and(|name| normalized_output_name(name) == target)
+    })?;
+    monitors.get(index)
+}
+
+fn reconcile_display_monitor(window: &ApplicationWindow, monitor: Option<&gtk::gdk::Monitor>) {
+    let Some(monitor) = monitor else { return; };
+    let current = window.surface().and_then(|surface| WidgetExt::display(window).monitor_at_surface(&surface));
+    if current.as_ref() != Some(monitor) || !window.is_fullscreen() {
+        window.fullscreen_on_monitor(monitor);
+    }
+}
+
 /// Render a fresh bundle: rebuild the per-display window set, restart GPIO
 /// workers, recompute warm-camera needs across all displays.
 fn render_bundle(
@@ -1655,6 +1933,22 @@ fn render_bundle(
     bundle: KioskBundle,
     server_url: &str,
     kiosk_key: &str,
+) {
+    // A bundle can arrive before a scheduled hotplug reconciliation. Read
+    // the current GDK list so the mapping uses the live monitor indices.
+    cache_gtk_outputs(&WidgetExt::display(pairing_window).monitors());
+    let topology = query_display_topology();
+    render_bundle_with_monitors(app, pairing_window, bundle, server_url, kiosk_key, Some(&topology));
+    identify_displays::refresh(app, pairing_window, &topology);
+}
+
+fn render_bundle_with_monitors(
+    app: &Application,
+    pairing_window: &ApplicationWindow,
+    bundle: KioskBundle,
+    server_url: &str,
+    kiosk_key: &str,
+    topology: Option<&DisplayTopology>,
 ) {
     set_reported_bundle_version(&bundle.version);
     let previous_bundle = CURRENT_BUNDLE.with(|b| b.borrow().clone());
@@ -1680,9 +1974,25 @@ fn render_bundle(
     gpio::start_workers(&bundle.gpio_bindings, server_url, kiosk_key);
 
     // Collect camera IDs actually referenced in layout cells.
-    let displays = bundle.normalized_displays();
+    let gdk_monitors: Vec<gtk::gdk::Monitor> = WidgetExt::display(pairing_window)
+        .monitors().iter::<gtk::gdk::Monitor>().flatten().collect();
+    let fixture_names;
+    let (native_names, monitor_names) = if let Some(topology) = topology {
+        let native_names = topology.outputs.iter().map(|(name, _, _)| name.clone()).collect::<Vec<_>>();
+        (native_names, topology.monitor_names.as_slice())
+    } else {
+        let native_names = gdk_monitors.iter().enumerate()
+            .map(|(index, monitor)| monitor_connector(monitor, index)).collect::<Vec<_>>();
+        fixture_names = native_names.iter().cloned().map(Some).collect::<Vec<_>>();
+        (native_names, fixture_names.as_slice())
+    };
+    let displays: Vec<_> = bundle.normalized_displays().into_iter().enumerate()
+        .filter_map(|(index, display)| {
+            let monitor = assigned_monitor(&display, &gdk_monitors, &native_names, monitor_names, index);
+            (monitor.is_some() || topology.is_none()).then_some((display, monitor))
+        }).collect();
     let mut valid_webs = std::collections::HashSet::new();
-    for display in &displays {
+    for (display, _) in &displays {
         for layout in &display.layouts {
             web_keys_for_layout(&display.id, layout, &mut valid_webs);
         }
@@ -1691,7 +2001,7 @@ fn render_bundle(
 
     let layout_cam_ids: std::collections::HashSet<String> = displays
         .iter()
-        .flat_map(|d| d.layouts.iter())
+        .flat_map(|(d, _)| d.layouts.iter())
         .flat_map(|l| l.cells.iter())
         .filter_map(|c| c.camera_id.clone())
         .collect();
@@ -1715,20 +2025,10 @@ fn render_bundle(
     // current. Invalidate changed cameras before ensure_warm can reuse them.
     let reusable_cameras = crate::core::layout::unchanged_camera_ids(previous_comparable.as_ref(), &comparable);
     purge_obsolete_cameras(&reusable_cameras);
-    // Match GDK monitors to bundle displays by index. Bundle display 0 → GDK
-    // monitor 0, etc. v1 simple ordering — re-binding will land if/when the
-    // admin UI exposes a mapping. Falls back to overlapping windows on a
-    // single physical screen if the kiosk has fewer monitors than bundle
-    // displays (rare on Pi5).
-    let gdk_monitors: Vec<gtk::gdk::Monitor> = WidgetExt::display(pairing_window)
-        .monitors()
-        .iter::<gtk::gdk::Monitor>()
-        .flatten()
-        .collect();
-
+    // Resolve current connector identity before using legacy inventory indexes.
     // Tear down any previous per-display windows we no longer need.
     let keep_ids: std::collections::HashSet<&str> =
-        displays.iter().map(|d| d.id.as_str()).collect();
+        displays.iter().map(|(d, _)| d.id.as_str()).collect();
     let to_remove: Vec<String> = DISPLAYS.with(|ds| {
         ds.borrow()
             .keys()
@@ -1749,10 +2049,15 @@ fn render_bundle(
         overlay.set_child(Some(&build_empty_display_reference(&bundle, None)));
         add_demo_control(&overlay);
         pairing_window.set_child(Some(&overlay));
-        pairing_window.present();
+        if std::path::Path::new("/etc/betterframe/os-version").exists() {
+            pairing_window.present();
+        } else {
+            pairing_window.set_visible(false);
+        }
         recompute_global_state();
         mark_kiosk_healthy();
-        confirm_rendered_app(pairing_window);
+        if pairing_window.is_visible() { confirm_rendered_app(pairing_window); }
+        else if bundle.normalized_displays().is_empty() { firmware::mark_firmware_applied(); }
         return;
     }
 
@@ -1763,10 +2068,11 @@ fn render_bundle(
 
     // Build/reuse window per bundle display, then render its initial layout.
     let mut new_state: HashMap<String, DisplayState> = HashMap::new();
-    for (i, bd) in displays.iter().enumerate() {
+    for (bd, monitor) in &displays {
         let existing = DISPLAYS.with(|ds| ds.borrow_mut().remove(&bd.id));
         if unchanged_displays.contains(&bd.id) {
             if let Some(state) = existing {
+                reconcile_display_monitor(&state.window, *monitor);
                 if let Some(content) = state.content_overlay.child() {
                     refresh_empty_display_reference(&content, &bundle, Some(bd));
                 }
@@ -1783,19 +2089,15 @@ fn render_bundle(
             existing_overlay,
             existing_web_layer,
         ) = match existing {
-            Some(st) => (
-                st.window,
-                st.is_asleep,
-                st.last_activity,
-                st.current_layout_id,
-                Some(st.content_overlay),
-                Some(st.web_layer),
-            ),
+            Some(st) => {
+                reconcile_display_monitor(&st.window, *monitor);
+                (st.window, st.is_asleep, st.last_activity, st.current_layout_id,
+                    Some(st.content_overlay), Some(st.web_layer))
+            }
             None => {
                 let w = ApplicationWindow::builder()
                     .application(app)
                     .title(format!("BetterFrame — {}", bd.name))
-                    .fullscreened(true)
                     .build();
                 let provider = gtk::CssProvider::new();
                 provider.load_from_string("window { background-color: #000000; } .kiosk-hidden-cursor, .kiosk-hidden-cursor * { cursor: none; }");
@@ -1818,6 +2120,9 @@ fn render_bundle(
                     ) {
                         let asleep =
                             DISPLAYS.with(|ds| ds.borrow().get(&id).is_some_and(|st| st.is_asleep));
+                        if identify_displays::is_active() {
+                            return gtk::glib::Propagation::Stop;
+                        }
                         if asleep {
                             wake_display(Some(&id));
                             return gtk::glib::Propagation::Stop;
@@ -1827,10 +2132,13 @@ fn render_bundle(
                     gtk::glib::Propagation::Proceed
                 });
                 w.add_controller(input);
-                w.present();
-                if let Some(monitor) = gdk_monitors.get(i) {
+                // Send the requested output with the initial Wayland map.
+                if let Some(monitor) = monitor {
                     w.fullscreen_on_monitor(monitor);
+                } else {
+                    w.fullscreen();
                 }
+                w.present();
                 (w, false, Instant::now(), None, None, None)
             }
         };
@@ -1880,7 +2188,7 @@ fn render_bundle(
     }
 
     // Now render each display's initial layout.
-    for bd in &displays {
+    for (bd, _) in &displays {
         if unchanged_displays.contains(&bd.id) {
             let active = DISPLAYS.with(|ds| ds.borrow().get(&bd.id).and_then(|st| st.current_layout_id.clone()));
             if let Some(mut layout) = active.and_then(|id| bd.layouts.iter().find(|l| l.id == id).cloned()) {
@@ -1946,6 +2254,9 @@ fn render_layout(display_id: &str, layout_id: &str) {
 
 fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: bool) {
     if is_terminal_overlay_active() {
+        if DISPLAYS.with(|states| states.borrow().contains_key(display_id)) {
+            TERMINAL_RENDER_DEFERRED.with(|pending| { pending.borrow_mut().insert(display_id.to_string()); });
+        }
         info!("render_layout: deferred — terminal auth overlay active");
         return;
     }
@@ -2458,6 +2769,8 @@ fn apply_operator_overrides(display_id: &str, layout: &mut crate::bundle::Bundle
             cooling_timeout_seconds: None,
             fit: "cover".to_string(),
             smart_url: None,
+            web_actions: None,
+            web_permissions: None,
             local_storage: None,
             input_options: None,
         });
@@ -2487,13 +2800,18 @@ fn apply_operator_overrides(display_id: &str, layout: &mut crate::bundle::Bundle
 }
 
 fn operator_focus(request: OperatorFocusRequest) -> Result<serde_json::Value, String> {
+    focus_camera(request, true)
+}
+
+/// Apply a camera override while preserving the narrower operator-station camera scope.
+fn focus_camera(request: OperatorFocusRequest, operator_scope: bool) -> Result<serde_json::Value, String> {
     let bundle = CURRENT_BUNDLE
         .with(|current| current.borrow().clone())
         .ok_or_else(|| "no bundle cached yet".to_string())?;
     if !bundle
         .cameras
         .iter()
-        .any(|camera| camera.id == request.camera_id && camera.enabled && camera.simple_vms_managed)
+        .any(|camera| camera.id == request.camera_id && camera.enabled && (!operator_scope || camera.simple_vms_managed))
     {
         return Err("camera is not available to this kiosk".to_string());
     }
@@ -2540,7 +2858,9 @@ fn operator_focus(request: OperatorFocusRequest) -> Result<serde_json::Value, St
         let state = states
             .get_mut(&request.display_id)
             .ok_or_else(|| "display is not active".to_string())?;
-        state.override_generation += 1;
+        // Timers survive bundle/display replacement; never reuse a generation
+        // when a display with the same ID is rebuilt or removed and re-added.
+        state.override_generation = NEXT_FOCUS_GENERATION.fetch_add(1, Ordering::Relaxed);
         let generation = state.override_generation;
         state.display_cleared = false;
         let focus = FocusOverride {
@@ -2551,6 +2871,7 @@ fn operator_focus(request: OperatorFocusRequest) -> Result<serde_json::Value, St
         if request.fullscreen {
             state.fullscreen_override = Some(focus);
         } else if let Some(cell) = selected_cell.as_ref() {
+            state.fullscreen_override = None;
             state.focus_overrides.insert(cell.clone(), focus);
         }
         Ok::<u64, String>(generation)
@@ -2595,14 +2916,13 @@ fn operator_clear(display_id: &str) -> Result<serde_json::Value, String> {
         let state = states
             .get_mut(display_id)
             .ok_or_else(|| "display is not active".to_string())?;
+        let layout_id = state.current_layout_id.clone()
+            .ok_or_else(|| "display has no active layout".to_string())?;
         state.override_generation += 1;
         state.focus_overrides.clear();
         state.fullscreen_override = None;
         state.display_cleared = true;
-        state
-            .current_layout_id
-            .clone()
-            .ok_or_else(|| "display has no active layout".to_string())
+        Ok::<_, String>(layout_id)
     })?;
     mark_activity(display_id);
     render_layout_inner(display_id, &layout_id, true);
@@ -2615,14 +2935,13 @@ fn operator_restore(display_id: &str) -> Result<serde_json::Value, String> {
         let state = states
             .get_mut(display_id)
             .ok_or_else(|| "display is not active".to_string())?;
+        let layout_id = state.current_layout_id.clone()
+            .ok_or_else(|| "display has no active layout".to_string())?;
         state.override_generation += 1;
         state.focus_overrides.clear();
         state.fullscreen_override = None;
         state.display_cleared = false;
-        state
-            .current_layout_id
-            .clone()
-            .ok_or_else(|| "display has no active layout".to_string())
+        Ok::<_, String>(layout_id)
     })?;
     mark_activity(display_id);
     render_layout_inner(display_id, &layout_id, true);
@@ -3228,18 +3547,24 @@ fn heal_stalled_streams() {
 }
 
 fn load_webview_url(webview: &webkit6::WebView, url: &str, server_url: &str, kiosk_key: &str) {
-    if should_attach_kiosk_auth(url, server_url) {
-        // The trusted server exchanges the initial header for a host-only,
-        // HttpOnly cookie used by subsequent sub-resource requests.
-        let request = webkit6::URIRequest::new(url);
-        if let Some(headers) = request.http_headers() {
-            headers.append("Authorization", &format!("Bearer {kiosk_key}"));
-        }
-        webkit6::prelude::WebViewExt::load_request(webview, &request);
-        return;
+    // URIRequest's native constructor interprets raw bytes as Latin-1. The
+    // URL parser supplies IDNA hosts and UTF-8 percent-encoded paths/queries.
+    if let Ok(normalized) = Url::parse(url) {
+        load_webview_request(webview, &webkit6::URIRequest::new(normalized.as_str()), server_url, kiosk_key);
+    } else {
+        webkit6::prelude::WebViewExt::load_uri(webview, url);
     }
+}
 
-    webkit6::prelude::WebViewExt::load_uri(webview, url);
+fn load_webview_request(webview: &webkit6::WebView, request: &webkit6::URIRequest, server_url: &str, kiosk_key: &str) {
+    if request.uri().is_some_and(|uri| should_attach_kiosk_auth(&uri, server_url)) {
+        // Preserve the method/body of new-window forms while attaching kiosk
+        // authentication only to the trusted server's display routes.
+        if let Some(headers) = request.http_headers() {
+            headers.replace("Authorization", &format!("Bearer {kiosk_key}"));
+        }
+    }
+    webkit6::prelude::WebViewExt::load_request(webview, request);
 }
 
 fn js_string_lit(s: &str) -> String {
@@ -3368,6 +3693,22 @@ fn resolved_smart_config(cell: &BundleCell) -> Option<crate::bundle::SmartUrlCon
     Some(config)
 }
 
+fn resolved_web_actions(cell: &BundleCell) -> Option<crate::bundle::WebActions> {
+    let mut config = cell.web_actions.clone()?;
+    let key = server::load_encrypt_key().or_else(|| server::load_cluster_key());
+    for step in config.on_load.iter_mut().chain(config.groups.values_mut().flatten()) {
+        if step.value.is_none() {
+            if let Some(value) = step.value_encrypted.as_ref().and_then(|encrypted| key.as_deref().and_then(|key| onvif_events::decrypt_cluster_public(encrypted,key))) {
+                step.value = Some(value);
+            }
+        }
+        // Runtime controllers compare resolved values; nonce changes cannot
+        // replace a controller, including while a key remains unavailable.
+        step.value_encrypted = None;
+    }
+    Some(config)
+}
+
 fn web_cell_key(display_id: &str, layout_id: &str, cell: &BundleCell) -> WebKey {
     let mut comparable = cell.clone();
     comparable.smart_url = resolved_smart_config(cell);
@@ -3389,6 +3730,44 @@ fn web_event_meta(
         display_id: display_id.to_string(),
         view_id: cell.view_id.clone(),
         entity_id: cell.entity_id.clone(),
+        actions: resolved_web_actions(cell),
+        web_permissions: cell.web_permissions.clone(),
+    }
+}
+
+fn report_web_action(request: crate::core::commands::WebActionRequest, result: Result<(), String>) {
+    tracing::info!("web action {} {}: {}", request.request_id, request.group,
+        result.as_ref().err().map(String::as_str).unwrap_or("completed"));
+    let auth = CURRENT_AUTH.with(|auth| auth.borrow().clone());
+    if let Some((server, key)) = auth {
+        std::thread::spawn(move || server::report_web_action_result(&server, &key, &request, result));
+    }
+}
+
+fn invoke_web_action(request: crate::core::commands::WebActionRequest) {
+    let keys = DISPLAYS.with(|displays| {
+        let displays = displays.borrow();
+        let display = displays.get(&request.display_id).ok_or("Display not found")?;
+        if display.current_layout_id.as_deref() != Some(request.layout_id.as_str()) {
+            return Err("Layout is not active");
+        }
+        Ok(display.web_positions.iter().map(|position| position.key.clone()).collect::<Vec<_>>())
+    });
+    let result = keys.map_err(str::to_string).and_then(|keys| WARM_WEBVIEWS.with(|pool| {
+        let pool = pool.borrow();
+        let entry = keys.iter().filter_map(|key| pool.get(key)).find(|entry| {
+            entry.event_meta.as_ref().is_some_and(|meta| {
+                meta.view_id.as_deref() == Some(request.cell_id.as_str())
+            })
+        }).ok_or("Block is not active")?;
+        let actions = entry.actions.as_ref().ok_or("Block has no web action groups")?;
+        let completed_request = request.clone();
+        actions.invoke(&request.group, &request.revision, move |result| {
+            report_web_action(completed_request, result);
+        })
+    }));
+    if let Err(error) = result {
+        report_web_action(request, Err(error));
     }
 }
 
@@ -3442,6 +3821,20 @@ fn ensure_web(
                 if e.event_meta != event_meta {
                     e.last_reported_url = None;
                 }
+                if e.event_meta.as_ref().map(|meta| (&meta.actions, &meta.server_url, &meta.kiosk_key))
+                    != event_meta.as_ref().map(|meta| (&meta.actions, &meta.server_url, &meta.kiosk_key))
+                {
+                    if let Some(config) = event_meta.as_ref().and_then(|meta| meta.actions.clone()) {
+                        if let Some(actions) = &e.actions {
+                            actions.update(config, server_url, kiosk_key);
+                        } else {
+                            e.actions = Some(web_actions::Actions::new(&wv, config,
+                                e.smart_url.as_ref().map(|auth| auth.readiness()), server_url, kiosk_key));
+                        }
+                    } else {
+                        e.actions = None;
+                    }
+                }
                 e.event_meta = event_meta.clone();
                 if e.state == WarmthState::Cooling {
                     info!("webview {key}: rescued from cooling → warm");
@@ -3456,14 +3849,13 @@ fn ensure_web(
         return wv;
     }
 
-    // Demo pages never retain browser cookies/storage after local exit or reboot.
-    let wv = if server::demo_mode() {
-        webkit6::WebView::builder()
-            .network_session(&webkit6::NetworkSession::new_ephemeral())
-            .build()
-    } else {
-        webkit6::WebView::new()
-    };
+    let mut permissions = event_meta.as_ref().and_then(|meta| meta.web_permissions.clone()).unwrap_or_default();
+    if key.starts_with("overlay:") {
+        permissions.audio = false;
+        permissions.autoplay = false;
+    }
+    let wv = web_policy::create(&permissions, server::demo_mode());
+    web_policy::install(&wv, permissions, match &source { WebSource::Url(uri) => Some(*uri), WebSource::Html(_) => None }, server_url, kiosk_key);
     wv.set_vexpand(true);
     wv.set_hexpand(true);
     if key.starts_with("overlay:") {
@@ -3538,7 +3930,11 @@ fn ensure_web(
     }
 
     let smart_url = smart_config.and_then(|config| smart_url::install(&wv, config.clone(), server_url, kiosk_key));
+    let actions = event_meta.as_ref().and_then(|meta| meta.actions.clone()).map(|config|
+        web_actions::Actions::new(&wv, config, smart_url.as_ref().map(|auth| auth.readiness()), server_url, kiosk_key));
 
+    // Initial runners observe failures first; shared health covers later groups.
+    web_policy::install_recovery(&wv, server_url, kiosk_key, match &source { WebSource::Html(html) => Some(*html), _ => None });
     match source {
         WebSource::Html(html) => {
             webkit6::prelude::WebViewExt::load_html(&wv, html, None);
@@ -3552,6 +3948,7 @@ fn ensure_web(
             key.clone(),
             WebEntry {
                 smart_url,
+                actions,
                 webview: wv.clone(),
                 state: WarmthState::Warm,
                 cooling_until: None,
@@ -3584,7 +3981,7 @@ pub fn test_overlay_refresh() {
             "idle_timeout_seconds":0, "sleep_timeout_seconds":0, "default_layout_id":"layout",
             "layouts":[layout.clone()]}]
     })).unwrap();
-    render_bundle(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test");
+    render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test", None);
     let base_key = web_cell_key("overlay-test", "layout", &layout.cells[0]);
     let base = WARM_WEBVIEWS.with(|pool| pool.borrow()[&base_key].webview.clone());
     let overlay_key = "overlay:overlay-test:layout:block";
@@ -3621,7 +4018,7 @@ pub fn test_overlay_refresh() {
     layout.cells[0].overlay_html = Some("<p>64%</p>".into());
     bundle.displays[0].layouts[0] = layout.clone();
     bundle.version = "2".into();
-    render_bundle(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test");
+    render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test", None);
     assert!(apply_webview_positions("overlay-test"));
     WARM_WEBVIEWS.with(|pool| {
         assert_eq!(pool.borrow()[overlay_key].webview, overlay);
@@ -3632,12 +4029,12 @@ pub fn test_overlay_refresh() {
     let mut removed = bundle.clone();
     removed.version = "3".into();
     removed.displays[0].layouts[0].cells[0].overlay_html = None;
-    render_bundle(&app, &pairing, removed, "http://127.0.0.1:1", "test");
+    render_bundle_with_monitors(&app, &pairing, removed, "http://127.0.0.1:1", "test", None);
     WARM_WEBVIEWS.with(|pool| {
         assert!(!pool.borrow().contains_key(overlay_key), "full refresh removes obsolete overlays");
         assert_eq!(pool.borrow()[&base_key].webview, base);
     });
-    render_bundle(&app, &pairing, bundle, "http://127.0.0.1:1", "test");
+    render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "test", None);
     DISPLAYS.with(|ds| ds.borrow_mut().get_mut("overlay-test").unwrap().display_cleared = true);
     let mut cleared = layout.clone();
     apply_operator_overrides("overlay-test", &mut cleared);
@@ -3668,6 +4065,199 @@ pub fn test_overlay_refresh() {
 
 #[cfg(test)]
 mod display_tests {
+    #[test]
+    fn connector_identity_survives_a_removed_lower_monitor() {
+        let connected = vec!["DP-2".to_string()];
+        assert_eq!(super::current_output_index("Kiosk: DP-2", &connected), Some(0));
+        assert_eq!(super::current_output_index("HDMI-A-1", &connected), None);
+        assert_eq!(super::current_output_index("HDMI-A-1", &["HDMI-1".into()]), Some(0));
+    }
+
+    #[test]
+    fn display_titles_and_gdk_order_do_not_override_hardware_identity() {
+        let mut display: crate::bundle::BundleDisplayWithLayouts=serde_json::from_value(serde_json::json!({
+            "id":"d","name":"Office display","physical_index":1,"width_px":800,"height_px":600,
+            "idle_timeout_seconds":0,"sleep_timeout_seconds":0,"layouts":[]})).unwrap();
+        let native=vec!["HDMI-A-1".into(),"DP-2".into()];
+        let target=super::assigned_output(&display,&native,0).unwrap();
+        assert_eq!(target,"DP-2");
+        assert_eq!(super::current_output_index(&target,&["DP-2".into(),"HDMI-1".into()]),Some(0));
+        display.native_name=Some("DP-2".into());display.physical_index=Some(0);
+        assert_eq!(super::assigned_output(&display,&native,0).as_deref(),Some("DP-2"));
+        assert_eq!(super::assigned_output(&display,&["HDMI-A-1".into()],0),None);
+        display.native_name=None;display.name="HDMI-A-1".into();
+        assert_eq!(super::assigned_output(&display,&["DP-2".into()],0),None);
+    }
+
+    #[test]
+    #[ignore = "requires a graphical session; CI runs with xvfb-run"]
+    fn desktop_disabled_windows_close_and_restore() {
+        use super::*;
+        gtk::init().unwrap();
+        gstreamer::init().unwrap();
+        let app = Application::builder().application_id("cloud.betterframe.DesktopVisibilityTest").build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let pairing = ApplicationWindow::builder().application(&app).build();
+        let mut bundle: KioskBundle = serde_json::from_value(serde_json::json!({
+            "kiosk_id":"desktop", "kiosk_name":"Desktop", "version":"1", "cameras":[],
+            "displays":[{"id":"first","physical_index":0,"name":"First","width_px":800,"height_px":600,
+                "idle_timeout_seconds":0,"sleep_timeout_seconds":0,"layouts":[]}]
+        })).unwrap();
+        let mut second = bundle.displays[0].clone();
+        second.id = "second".into(); second.name = "Second".into(); second.physical_index = Some(1);
+        bundle.displays.push(second.clone());
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", None);
+        let first = DISPLAYS.with(|d| d.borrow()["first"].window.clone());
+        assert!(first.is_visible());
+        bundle.displays.remove(0);
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", None);
+        assert!(!first.is_visible());
+        DISPLAYS.with(|d| { assert_eq!(d.borrow().len(), 1); assert!(d.borrow()["second"].window.is_visible()); });
+        bundle.displays.clear();
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", None);
+        assert!(DISPLAYS.with(|d| d.borrow().is_empty()));
+        assert!(!pairing.is_visible(), "standalone desktops have no empty-assignment window");
+        bundle.displays.push(second);
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", None);
+        DISPLAYS.with(|d| assert!(d.borrow()["second"].window.is_visible()));
+        let monitor = WidgetExt::display(&pairing).monitors().item(0).and_downcast::<gtk::gdk::Monitor>().unwrap();
+        let connector = monitor_connector(&monitor, 0);
+        bundle.displays[0].native_name=Some(connector.clone());bundle.displays[0].physical_index=Some(0);
+        let mut topology = DisplayTopology { outputs: Vec::new(), monitor_names: vec![None] };
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
+        assert!(DISPLAYS.with(|d|d.borrow().is_empty()));
+        topology.outputs.push((connector.clone(), 800, 600));
+        topology.monitor_names[0] = Some(connector);
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
+        DISPLAYS.with(|d|assert!(d.borrow()["second"].window.is_visible(), "reconnecting restores the cached assignment without a bundle edit"));
+        bundle.displays.clear();
+        render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", None);
+        pairing.close();
+    }
+
+    #[test]
+    fn display_inventory_combines_virtual_and_connected_physical_outputs() {
+        use super::*;
+
+        let temp = std::env::temp_dir().join(format!(
+            "bf-display-topology-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let connector = temp.join("card1-HDMI-A-1");
+        fs::create_dir_all(&connector).unwrap();
+        let virtual_output = ("HEADLESS-1".to_string(), 1280, 720);
+        let anonymous_output = ("Display-1".to_string(), 800, 600);
+        let gtk_outputs = [
+            GtkOutput { connector: Some("HEADLESS-1".into()), width: 1280, height: 720 },
+            GtkOutput { connector: Some("HDMI-1".into()), width: 1920, height: 1080 },
+            GtkOutput { connector: None, width: 800, height: 600 },
+        ];
+        fs::write(connector.join("status"), "disconnected").unwrap();
+        let virtual_topology = read_display_topology(&temp, &gtk_outputs);
+        fs::write(connector.join("status"), "connected").unwrap();
+        let connected_topology = read_display_topology(&temp, &gtk_outputs);
+        fs::write(connector.join("modes"), "1920x1080\n").unwrap();
+        let unnamed_topology = read_display_topology(&temp, &[
+            GtkOutput { connector: None, width: 800, height: 600 },
+            GtkOutput { connector: None, width: 1920, height: 1080 },
+        ]);
+        fs::remove_dir_all(&temp).unwrap();
+
+        let physical_output = ("HDMI-A-1".to_string(), 1920, 1080);
+        assert_eq!(virtual_topology.outputs, vec![anonymous_output.clone(), virtual_output.clone()]);
+        assert_eq!(virtual_topology.monitor_names, vec![Some("HEADLESS-1".into()), None, Some("Display-1".into())]);
+        assert_eq!(connected_topology.outputs, vec![anonymous_output.clone(), physical_output.clone(), virtual_output]);
+        assert_eq!(unnamed_topology.outputs, vec![anonymous_output, physical_output]);
+        assert_eq!(unnamed_topology.monitor_names, vec![Some("Display-1".into()), Some("HDMI-A-1".into())]);
+    }
+
+    #[test]
+    fn anonymous_display_names_skip_named_connectors() {
+        use super::*;
+
+        let topology = resolve_display_topology(Vec::new(), &std::collections::HashSet::new(), &[
+            GtkOutput { connector: Some("Display-1".into()), width: 800, height: 600 },
+            GtkOutput { connector: None, width: 1280, height: 720 },
+            GtkOutput { connector: None, width: 1920, height: 1080 },
+        ]);
+        assert_eq!(topology.monitor_names, vec![Some("Display-1".into()), Some("Display-2".into()), Some("Display-3".into())]);
+    }
+
+    #[test]
+    #[ignore = "requires two Wayland outputs; CI runs with headless Sway"]
+    fn fullscreen_windows_stay_on_their_assigned_outputs() {
+        use super::*;
+
+        gtk::init().unwrap();
+        gstreamer::init().unwrap();
+        let app = Application::builder().application_id("cloud.betterframe.FullscreenMonitorTest").build();
+        app.register(None::<&gtk::gio::Cancellable>).unwrap();
+        let pairing = ApplicationWindow::builder().application(&app).build();
+        let display = WidgetExt::display(&pairing);
+        let monitors: Vec<_> = display.monitors().iter::<gtk::gdk::Monitor>().flatten().collect();
+        assert_eq!(monitors.len(), 2);
+        let names = monitors.iter().enumerate()
+            .map(|(index, monitor)| monitor_connector(monitor, index)).collect::<Vec<_>>();
+        let mut bundle: KioskBundle = serde_json::from_value(serde_json::json!({
+            "kiosk_id":"kiosk", "kiosk_name":"Kiosk", "version":"1", "cameras":[],
+            "displays": names.iter().enumerate().map(|(index, name)| serde_json::json!({
+                "id": index.to_string(), "name": name, "native_name": name,
+                "width_px": 800, "height_px": 600, "layouts": [],
+                "idle_timeout_seconds": 0, "sleep_timeout_seconds": 0,
+            })).collect::<Vec<_>>(),
+        })).unwrap();
+        let topology = DisplayTopology {
+            outputs: names.iter().map(|name| (name.clone(), 800, 600)).collect(),
+            monitor_names: names.iter().cloned().map(Some).collect(),
+        };
+        // Keep a pairing window mapped on the compositor's default output at startup.
+        pairing.fullscreen();
+        pairing.present();
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
+
+        let context = gtk::glib::MainContext::default();
+        for index in 0..names.len() {
+            let window = DISPLAYS.with(|states| states.borrow()[&index.to_string()].window.clone());
+            let monitor = &monitors[index];
+            let geometry = monitor.geometry();
+            let matches_output = || {
+                let current = window.surface().and_then(|surface| display.monitor_at_surface(&surface));
+                window.is_fullscreen() && current.as_ref() == Some(monitor)
+                    && window.width() == geometry.width() && window.height() == geometry.height()
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !matches_output() {
+                while context.pending() { context.iteration(false); }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(matches_output(), "window {index} must be fullscreen on {} at {}x{}; got {}x{}",
+                names[index], geometry.width(), geometry.height(), window.width(), window.height());
+        }
+
+        let (notification_tx, notification_rx) = mpsc::channel();
+        watch_monitor_changes(&display.monitors(), notification_tx);
+        // Existing monitors can notify their geometry and scale without a
+        // change to the GDK monitor list.
+        monitors[0].notify("geometry");
+        monitors[0].notify("scale");
+        let notification_deadline = Instant::now() + Duration::from_secs(2);
+        let mut reconciled = false;
+        while Instant::now() < notification_deadline && !reconciled {
+            while context.pending() { context.iteration(false); }
+            reconciled = matches!(notification_rx.try_recv(), Ok(WorkerMsg::ReconcileDisplays));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reconciled, "monitor property changes must schedule reconciliation");
+
+        bundle.displays.pop();
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "fixture", Some(&topology));
+        identify_displays::test_identification_on_two_outputs(&app, &pairing, &monitors, &names[0]);
+
+        bundle.displays.clear();
+        render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", Some(&topology));
+        pairing.close();
+    }
+
     fn camera_bundle_for_refresh(ciphertext: &str) -> super::KioskBundle {
         serde_json::from_value(serde_json::json!({
             "kiosk_id":"k", "kiosk_name":"Kiosk", "version":"v",
@@ -3866,7 +4456,7 @@ mod display_tests {
             "displays":[display("one"),display("two")]
         }))
         .unwrap();
-        render_bundle(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test");
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test", None);
         // Xvfb has no window manager to apply the fullscreen request.
         DISPLAYS.with(|ds| {
             for state in ds.borrow().values() {
@@ -3876,7 +4466,7 @@ mod display_tests {
         let deadline_origin = Instant::now() - Duration::from_secs(61);
         DISPLAYS.with(|ds| ds.borrow_mut().get_mut("one").unwrap().last_activity = deadline_origin);
         render_layout_inner("one", "layout", true);
-        render_bundle(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test");
+        render_bundle_with_monitors(&app, &pairing, bundle.clone(), "http://127.0.0.1:1", "test", None);
         DISPLAYS.with(|ds| assert_eq!(ds.borrow()["one"].last_activity, deadline_origin));
         install_idle_watchdog();
         let context = gtk::glib::MainContext::default();
@@ -3894,9 +4484,10 @@ mod display_tests {
             let screen = ds["one"].window.child().unwrap();
             assert!(screen.has_css_class("bf-sleep-screen"));
             assert!(ds["one"].content_overlay.parent().is_none());
-            let logo = screen.first_child().unwrap();
+            let fixed = screen.downcast::<gtk::Overlay>().unwrap().child()
+                .unwrap().downcast::<gtk::Fixed>().unwrap();
+            let logo = fixed.first_child().unwrap();
             assert!(logo.opacity() > 0.0 && logo.opacity() < 0.1);
-            let fixed = screen.downcast::<gtk::Fixed>().unwrap();
             let (x, y) = fixed.child_position(&logo);
             assert!(
                 x > 0.0 && y > 0.0,
@@ -3920,7 +4511,7 @@ mod display_tests {
             assert!(bounds.x() + bounds.width() <= fixed.width() as f32);
             assert!(bounds.y() + bounds.height() <= fixed.height() as f32);
         });
-        render_bundle(&app, &pairing, bundle, "http://127.0.0.1:1", "test");
+        render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "test", None);
         render_layout_inner("one", "layout", true);
         DISPLAYS.with(|ds| {
             let ds = ds.borrow();
@@ -4552,6 +5143,7 @@ thread_local! {
     static TERMINAL_CODE_SAVED_CHILD: RefCell<Option<(String, gtk::Widget)>> = const { RefCell::new(None) };
     static TERMINAL_OVERLAY_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static TERMINAL_CODE_DISPLAY: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TERMINAL_RENDER_DEFERRED: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default());
 }
 
 fn is_terminal_overlay_active() -> bool {
@@ -4568,6 +5160,7 @@ fn show_terminal_code_overlay(code: &str) {
     let display_id = DISPLAYS.with(|ds| ds.borrow().keys().next().cloned());
     let Some(display_id) = display_id else { return };
 
+    local_api_end_identify(&display_id);
     // Physical-presence authorization must be visible even from standby.
     wake_display(Some(&display_id));
     TERMINAL_CODE_DISPLAY.with(|id| *id.borrow_mut() = Some(display_id.clone()));
@@ -4636,6 +5229,7 @@ fn show_terminal_code_overlay(code: &str) {
             gtk::glib::ControlFlow::Continue
         });
     });
+    local_api_publish(true);
 }
 
 fn dismiss_terminal_code_overlay() {
@@ -4659,6 +5253,15 @@ fn dismiss_terminal_code_overlay() {
             });
         }
     });
+    // Expiry may have changed an override while the prompt prevented redraw.
+    // Release all state borrows before entering the renderer again.
+    let deferred = TERMINAL_RENDER_DEFERRED.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+    for display_id in deferred {
+        let layout_id = DISPLAYS.with(|states| states.borrow().get(&display_id)
+            .and_then(|state| state.current_layout_id.clone()));
+        if let Some(layout_id) = layout_id { render_layout_inner(&display_id, &layout_id, true); }
+    }
+    local_api_publish(true);
 }
 
 // ---- Update progress banner -------------------------------------------------
@@ -4708,4 +5311,465 @@ fn show_update_banner(progress: Option<(String, u8)>) {
             });
         }
     }
+}
+
+thread_local! {
+    static API_LAST_PUBLISH: RefCell<Option<Instant>> = const { RefCell::new(None) };
+    static API_CATALOG: RefCell<Option<(String, serde_json::Value)>> = const { RefCell::new(None) };
+    static API_IDENTIFY: RefCell<HashMap<String, gtk::Label>> = RefCell::new(HashMap::new());
+    static API_IDENTIFY_STYLES: RefCell<Vec<gtk::glib::WeakRef<gtk::gdk::Display>>> = RefCell::new(Vec::new());
+}
+
+/// Sample the renderer, including timer, keyboard and server-driven changes.
+/// Never derive the active layout from the bundle default.
+fn local_api_publish(force: bool) {
+    let due = API_LAST_PUBLISH.with(|last| {
+        let mut last = last.borrow_mut();
+        if !force && last.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        true
+    });
+    if !due {
+        return;
+    }
+    let bundle = CURRENT_BUNDLE.with(|b| b.borrow().clone());
+    let Some(bundle) = bundle else {
+        crate::local_server::api::hub()
+            .publish(None, serde_json::json!({"ready":false,"displays":[]}));
+        return;
+    };
+    let catalog = API_CATALOG.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|(version, _)| *version != bundle.version)
+        {
+            *cache = Some((
+                bundle.version.clone(),
+                crate::core::local_api::catalog(&bundle),
+            ));
+        }
+        cache.as_ref().unwrap().1.clone()
+    });
+    let display_configs = bundle.normalized_displays();
+    let snapshots:Vec<_>=DISPLAYS.with(|states|states.borrow().iter().map(|(id,st)| {
+        let output=st.window.surface().and_then(|surface|gtk::prelude::WidgetExt::display(&st.window).monitor_at_surface(&surface)).map(|monitor|{
+            let geometry=monitor.geometry();
+            serde_json::json!({"connector":monitor.connector().map(|s|s.to_string()),"model":monitor.model().map(|s|s.to_string()),"manufacturer":monitor.manufacturer().map(|s|s.to_string()),
+                "x":geometry.x(),"y":geometry.y(),"width":geometry.width(),"height":geometry.height(),"scale_factor":monitor.scale_factor()})
+        });
+        (id.clone(),st.current_layout_id.clone(),st.is_asleep,st.display_cleared,st.fullscreen_override.is_some(),st.focus_overrides.keys().cloned().collect::<Vec<_>>(),output)
+    }).collect());
+    let mut displays = Vec::new();
+    for (id, layout_id, asleep, cleared, fullscreen, mut overrides, output) in snapshots {
+        overrides.sort();
+        let config = display_configs.iter().find(|d| d.id == id);
+        let mut layout = config
+            .and_then(|d| d.layouts.iter().find(|l| Some(&l.id) == layout_id.as_ref()))
+            .cloned();
+        if let Some(layout) = layout.as_mut() {
+            apply_operator_overrides(&id, layout);
+        }
+        let cells = if asleep || terminal_prompt_on_display(&id) {
+            Vec::new()
+        } else {
+            layout
+                .as_ref()
+                .map(|l| l.cells.iter().map(crate::core::local_api::cell).collect())
+                .unwrap_or_default()
+        };
+        displays.push(serde_json::json!({"id":id,"name":config.map(|d|&d.name),"active_layout_id":layout_id,
+            "standby":asleep,"cleared":cleared,"fullscreen_override":fullscreen,"overridden_cell_ids":overrides,
+            "terminal_overlay":terminal_prompt_on_display(&id),"output":output,"cells":cells,
+            "identifying":API_IDENTIFY.with(|labels|labels.borrow().contains_key(&id))}));
+    }
+    displays.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    crate::local_server::api::hub().publish(
+        Some(catalog),
+        serde_json::json!({"ready":true,"catalog_version":bundle.version,"displays":displays}),
+    );
+}
+
+/// Remove identification before a physical-presence authorization prompt is shown.
+fn local_api_end_identify(display_id: &str) {
+    let label = API_IDENTIFY.with(|labels| labels.borrow_mut().remove(display_id));
+    if let Some(label) = label {
+        if let Some(parent) = label.parent().and_downcast::<gtk::Overlay>() {
+            parent.remove_overlay(&label);
+        }
+    }
+}
+
+/// Validate against current assignments, execute on GTK, then publish the actual result.
+fn local_api_command(request: crate::local_server::api::UiCommand) {
+    let id = request.command.request_id.clone();
+    let result = (|| -> Result<serde_json::Value, String> {
+        if !request.authorized() {
+            return Err("API token changed before command execution".into());
+        }
+        let command = &request.command;
+        command.validate().map_err(str::to_string)?;
+        if is_terminal_overlay_active() {
+            return Err("display controls are unavailable during terminal authentication".into());
+        }
+        let bundle = CURRENT_BUNDLE
+            .with(|b| b.borrow().clone())
+            .ok_or("kiosk has no applied bundle")?;
+        if command
+            .expected_catalog_version
+            .as_ref()
+            .is_some_and(|v| v != &bundle.version)
+        {
+            return Err("catalog version changed; refresh catalog".into());
+        }
+        let displays = bundle.normalized_displays();
+        let display = displays
+            .iter()
+            .find(|d| d.id == command.display_id)
+            .ok_or("display is not assigned to this kiosk")?;
+        let asleep = DISPLAYS
+            .with(|states| {
+                states
+                    .borrow()
+                    .get(&command.display_id)
+                    .map(|st| st.is_asleep)
+            })
+            .ok_or("display renderer is unavailable")?;
+        match command.action.as_str() {
+            "select_layout" => {
+                let layout = command.layout_id.as_ref().ok_or("layout_id is required")?;
+                if !display.layouts.iter().any(|l| l.id == *layout) {
+                    return Err("layout is not assigned to this display".into());
+                }
+                render_layout(&command.display_id, layout);
+                Ok(serde_json::json!({"display_id":command.display_id,"layout_id":layout}))
+            }
+            "focus_camera" => {
+                if asleep {
+                    return Err("display is in standby; wake it first".into());
+                }
+                focus_camera(
+                    OperatorFocusRequest {
+                        display_id: command.display_id.clone(),
+                        camera_id: command.camera_id.clone().ok_or("camera_id is required")?,
+                        stream: command.stream.clone().unwrap_or_else(|| "auto".into()),
+                        cell_id: command.cell_id.clone(),
+                        fullscreen: command.cell_id.is_none(),
+                        duration_seconds: command.duration_seconds,
+                    },
+                    false,
+                )
+            }
+            "clear_display" => {
+                if asleep {
+                    return Err("display is in standby; wake it first".into());
+                }
+                operator_clear(&command.display_id)
+            }
+            "restore_display" => {
+                if asleep {
+                    return Err("display is in standby; wake it first".into());
+                }
+                operator_restore(&command.display_id)
+            }
+            "standby_display" => {
+                standby_display(Some(&command.display_id));
+                Ok(serde_json::json!({"standby":true}))
+            }
+            "wake_display" => {
+                wake_display(Some(&command.display_id));
+                Ok(serde_json::json!({"standby":false}))
+            }
+            "identify_display" => {
+                if asleep {
+                    return Err("display is in standby; wake it first".into());
+                }
+                let label = gtk::Label::new(Some(&format!(
+                    "{}\n{}\n{}",
+                    bundle.kiosk_name, display.name, display.id
+                )));
+                label.set_halign(gtk::Align::Center);
+                label.set_valign(gtk::Align::Center);
+                label.set_can_target(false);
+                label.add_css_class("bf-api-identify");
+                API_IDENTIFY_STYLES.with(|styles| {
+                    let display = gtk::prelude::WidgetExt::display(&label);
+                    let mut styles = styles.borrow_mut();
+                    styles.retain(|weak| weak.upgrade().is_some());
+                    if !styles.iter().any(|weak| weak.upgrade().as_ref() == Some(&display)) {
+                        add_css(&label, ".bf-api-identify { color: white; background: #172554; padding: 36px; border: 4px solid white; border-radius: 12px; font-size: 32px; }");
+                        styles.push(display.downgrade());
+                    }
+                });
+                DISPLAYS.with(|states| {
+                    let states = states.borrow();
+                    let st = states.get(&command.display_id).unwrap();
+                    API_IDENTIFY.with(|labels| {
+                        if let Some(old) = labels
+                            .borrow_mut()
+                            .insert(command.display_id.clone(), label.clone())
+                        {
+                            if old.parent().is_some() {
+                                st.content_overlay.remove_overlay(&old);
+                            }
+                        }
+                    });
+                    st.content_overlay.add_overlay(&label);
+                });
+                let display_id = command.display_id.clone();
+                let seconds = command.duration_seconds.unwrap_or(10);
+                gtk::glib::timeout_add_local_once(Duration::from_secs(seconds), move || {
+                    API_IDENTIFY.with(|labels| {
+                        let mut labels = labels.borrow_mut();
+                        if labels.get(&display_id) == Some(&label) {
+                            labels.remove(&display_id);
+                        }
+                    });
+                    if let Some(parent) = label.parent().and_downcast::<gtk::Overlay>() {
+                        parent.remove_overlay(&label);
+                    }
+                    local_api_publish(true);
+                });
+                Ok(serde_json::json!({"duration_seconds":seconds}))
+            }
+            _ => Err("unsupported action".into()),
+        }
+    })();
+    local_api_publish(true);
+    crate::local_server::api::hub().complete(&id, result);
+}
+
+/// Exercises the renderer and generic API contract together on a real GTK thread.
+#[cfg(debug_assertions)]
+pub fn test_local_api() {
+    use crate::local_server::api::{UiCommand, hub};
+    use serde_json::json;
+    gtk::init().unwrap();
+    gstreamer::init().unwrap();
+    let app = Application::builder()
+        .application_id("cloud.betterframe.LocalApiTest")
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let pairing = ApplicationWindow::builder().application(&app).build();
+    let layout = |id: &str| {
+        json!({"id":id,"name":id,"grid_cols":1,"grid_rows":1,"priority":"normal","is_default":id=="l1","resets_idle_timer":false,
+        "cells":[{"view_id":"tile","row":0,"col":0,"row_span":1,"col_span":1,"content_type":"none"}]})
+    };
+    let bundle:KioskBundle=serde_json::from_value(json!({"kiosk_id":"fixture","kiosk_name":"Fixture","version":"fixture-v1",
+        "cameras":[{"id":"camera","name":"Camera","type":"rtsp","stream_policy":"auto","streams":[]}],
+        "displays":[{"id":"d","name":"Fixture display","width_px":640,"height_px":360,"idle_timeout_seconds":0,"sleep_timeout_seconds":0,
+            "default_layout_id":"l1","layouts":[layout("l1"),layout("l2")]}]})).unwrap();
+    render_bundle_with_monitors(&app, &pairing, bundle, "http://127.0.0.1:1", "fixture", None);
+    let key = Arc::new(Mutex::new("fixture".to_string()));
+    let run = |input: serde_json::Value| {
+        let command: crate::core::local_api::Command = serde_json::from_value(input).unwrap();
+        let id = command.request_id.clone();
+        hub().admit(&command).unwrap();
+        local_api_command(UiCommand::new(command, key.clone(), "fixture"));
+        hub().receipt(&id).unwrap()
+    };
+    let state = || hub().snapshot("state", "").unwrap();
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-select","action":"select_layout","display_id":"d","layout_id":"l2"})
+        )["status"],
+        "applied"
+    );
+    assert_eq!(
+        state()["displays"][0]["active_layout_id"],
+        "l2",
+        "live state must not use default l1"
+    );
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-invalid","action":"select_layout","display_id":"d","layout_id":"foreign"})
+        )["status"],
+        "failed"
+    );
+    assert_eq!(state()["displays"][0]["active_layout_id"], "l2");
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-stale","action":"select_layout","display_id":"d","layout_id":"l1","expected_catalog_version":"old"})
+        )["status"],
+        "failed"
+    );
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-fullscreen","action":"focus_camera","display_id":"d","camera_id":"camera"})
+        )["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["fullscreen_override"], true);
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-focus","action":"focus_camera","display_id":"d","camera_id":"camera","cell_id":"tile","duration_seconds":1})
+        )["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["cells"][0]["camera_id"], "camera");
+    assert_eq!(
+        state()["displays"][0]["fullscreen_override"],
+        false,
+        "cell focus must replace fullscreen focus"
+    );
+    let until = Instant::now() + Duration::from_millis(1200);
+    let context = gtk::glib::MainContext::default();
+    while Instant::now() < until {
+        if context.pending() {
+            context.iteration(false);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    local_api_publish(true);
+    assert_eq!(
+        state()["displays"][0]["cells"][0]["content_type"],
+        "none",
+        "timed focus must restore and publish live selection"
+    );
+    let mut reset = CURRENT_BUNDLE.with(|b| b.borrow().clone()).unwrap();
+    reset.version = "fixture-pre-rebuild".into();
+    reset.displays[0].layouts[1].grid_cols = 3;
+    render_bundle_with_monitors(&app, &pairing, reset, "http://127.0.0.1:1", "fixture", None);
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-before-rebuild","action":"focus_camera","display_id":"d","camera_id":"camera","cell_id":"tile","duration_seconds":1})
+        )["status"],
+        "applied"
+    );
+    let mut replacement = CURRENT_BUNDLE.with(|b| b.borrow().clone()).unwrap();
+    replacement.version = "fixture-v2".into();
+    replacement.displays[0].layouts[1].grid_cols = 2;
+    render_bundle_with_monitors(&app, &pairing, replacement, "http://127.0.0.1:1", "fixture", None);
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-after-rebuild","action":"focus_camera","display_id":"d","camera_id":"camera","cell_id":"tile"})
+        )["status"],
+        "applied"
+    );
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        if context.pending() {
+            context.iteration(false);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    local_api_publish(true);
+    assert_eq!(
+        state()["displays"][0]["cells"][0]["camera_id"],
+        "camera",
+        "a timer from the previous display must not clear a new override"
+    );
+    assert_eq!(
+        run(json!({"request_id":"gtk-clear","action":"clear_display","display_id":"d"}))["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["cleared"], true);
+    assert_eq!(
+        run(json!({"request_id":"gtk-restore","action":"restore_display","display_id":"d"}))["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["cleared"], false);
+    assert_eq!(
+        run(json!({"request_id":"gtk-sleep","action":"standby_display","display_id":"d"}))["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["standby"], true);
+    assert_eq!(state()["displays"][0]["cells"], json!([]));
+    assert_eq!(
+        run(json!({"request_id":"gtk-asleep","action":"identify_display","display_id":"d"}))["status"],
+        "failed"
+    );
+    assert_eq!(
+        run(json!({"request_id":"gtk-wake","action":"wake_display","display_id":"d"}))["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["standby"], false);
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-identify","action":"identify_display","display_id":"d","duration_seconds":1})
+        )["status"],
+        "applied"
+    );
+    assert_eq!(state()["displays"][0]["identifying"], true);
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        if context.pending() {
+            context.iteration(false);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(state()["displays"][0]["identifying"], false);
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-identify-terminal","action":"identify_display","display_id":"d","duration_seconds":30})
+        )["status"],
+        "applied"
+    );
+    assert_eq!(
+        API_IDENTIFY_STYLES.with(|styles| styles.borrow().len()),
+        1,
+        "identify styles must be registered once"
+    );
+    let identifying = API_IDENTIFY.with(|labels| labels.borrow()["d"].clone());
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-expire-during-terminal","action":"focus_camera","display_id":"d","camera_id":"camera","cell_id":"tile","duration_seconds":1})
+        )["status"],
+        "applied"
+    );
+    show_terminal_code_overlay("123456");
+    assert!(identifying.parent().is_none());
+    assert_eq!(state()["displays"][0]["identifying"], false);
+    assert_eq!(state()["displays"][0]["terminal_overlay"], true);
+    let saved_child =
+        TERMINAL_CODE_SAVED_CHILD.with(|saved| saved.borrow().as_ref().unwrap().1.clone());
+    let until = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < until {
+        if context.pending() {
+            context.iteration(false);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(TERMINAL_RENDER_DEFERRED.with(|pending| pending.borrow().contains("d")));
+    dismiss_terminal_code_overlay();
+    assert_eq!(state()["displays"][0]["cells"][0]["content_type"], "none");
+    DISPLAYS.with(|states| {
+        assert_ne!(
+            states.borrow()["d"].content_overlay.child().unwrap(),
+            saved_child,
+            "an expired focus grid must not be restored after terminal authorization"
+        )
+    });
+    let mut empty = CURRENT_BUNDLE.with(|b| b.borrow().clone()).unwrap();
+    empty.version = "fixture-empty".into();
+    empty.displays[0].layouts.clear();
+    render_bundle_with_monitors(&app, &pairing, empty, "http://127.0.0.1:1", "fixture", None);
+    assert_eq!(
+        run(json!({"request_id":"gtk-empty-clear","action":"clear_display","display_id":"d"}))["status"],
+        "failed"
+    );
+    assert_eq!(
+        state()["displays"][0]["cleared"],
+        false,
+        "failed clear must not mutate display state"
+    );
+    assert_eq!(
+        run(
+            json!({"request_id":"gtk-empty-focus","action":"focus_camera","display_id":"d","camera_id":"camera"})
+        )["status"],
+        "failed"
+    );
+    DISPLAYS.with(|states| {
+        for (_, st) in states.borrow_mut().drain() {
+            st.window.close();
+        }
+    });
+    pairing.close();
+    println!("Generic local API renderer controls, live state and timed restoration passed");
 }

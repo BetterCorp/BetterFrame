@@ -39,10 +39,13 @@ hardware, stream resolution, codecs, and available decoders.
 | ioBOX | Physical input integration | Supported Ethernet/Wi-Fi firmware variants |
 
 Linux supports ONVIF camera integration, PTZ controls, multiple display windows,
-and local hardware integration where the device provides it. Managed images also
-include the MediaMTX gateway for Operator Console live preview and optional
-SimpleVMS recording/playback. The standalone Linux installer asks whether to install MediaMTX (recommended)
-and remembers that choice for future repairs.
+and local hardware integration where the device provides it. The native
+[SimpleVMS plugin](integrations/simplevms/README.md) supplies recorder camera
+sync, generated group layouts, live streams, browser preview and recording
+export. Pair each recorder from its native plugin, explicitly approve in BF and
+confirm in SimpleVMS, then select its kiosks in BF settings. Credentials are
+exchanged automatically after both approvals. Multiple regional recorders can coexist.
+MediaMTX is no longer installed or used.
 
 Run the server separately from displays for a multi-device installation. A
 combined server/client host is possible, but restarting or losing that host
@@ -117,8 +120,7 @@ The installer:
 
 1. Asks which existing user will run BF and which startup mode to use.
 2. Installs runtime prerequisites using apt on Ubuntu/Debian or dnf on
-   Fedora-family distributions, plus the checksum-verified MediaMTX gateway
-   when selected (recommended by default).
+   Fedora-family distributions. Native SimpleVMS supplies recorder media.
 3. Downloads the latest signed app in the chosen stable/beta/dev channel, or
    installs a release/executable explicitly selected for this run.
 4. Checks the executable architecture and required libraries before replacing
@@ -131,7 +133,7 @@ existing graphical desktop. It does not configure automatic login. The service
 restarts the app after a successful update or a process failure.
 
 **Dedicated mode is optional.** Select it at the prompt to replace graphical
-login with a fullscreen Cage kiosk. If a desktop is active, this takes effect on
+login with a fullscreen Sway kiosk. If a desktop is active, this takes effect on
 the next boot; reruns on a dedicated kiosk restart the app immediately. Setup does not reboot the
 machine or disable SSH. This remains a standalone app installation; it does not
 convert the existing OS into a managed BF image.
@@ -333,11 +335,11 @@ commands. Each tenant has an isolated runtime. Public HTTP-in endpoints use
 | --- | --- |
 | Server does not start | `docker compose ps` and `docker compose logs --tail=100 server postgres`; check `.env` and database health |
 | Desktop app does not start | Log into the configured graphical account; inspect `journalctl --user -u betterframe.service -n 100` |
-| Dedicated kiosk does not start | Inspect `sudo journalctl -u betterframe-kiosk.service -n 100` and Cage/display errors |
+| Dedicated kiosk does not start | Inspect `sudo journalctl -u betterframe-kiosk.service -n 100` and Sway/display errors |
 | Manual install cannot update | Rerun `setup.sh --binary …`; check the stable executable path, writable parent directory, and state ownership |
 | Installer rejects a release | Check target architecture and missing library/ABI errors; use a compatible release/OS |
 | App version is missing from the server | Check release import job results and the server's vendor public PEM, including line breaks |
-| MediaMTX is unavailable | Rerun the one-line installer; inspect `sudo journalctl -u betterframe-mediamtx.service -n 100` |
+| SimpleVMS media is unavailable | Check the native plugin, kiosk connection and linked-kiosk authorization; see the integration guide |
 | Camera tile is blank | Check camera credentials, reachability from the client, stream URL, installed GStreamer codecs, and decoder telemetry |
 | Local link returns 404 | Confirm the resource is assigned/enabled and the kiosk has refreshed its bundle |
 | Pairing/reconnection fails | Check the proxy URL and client logs; use the recovery guide before discarding identity files |
@@ -427,6 +429,7 @@ and deployment checks through the workflows in `.github/workflows/`.
 - [ioBOX firmware](iobox-firmware/README.md)
 - [ioBOX hardware](docs/iobox-hardware-lcsc-easyeda.md)
 - [Local LAN smart keys](docs/local-smart-keys.md)
+- [Kiosk local API v1](docs/kiosk-local-api-v1.md)
 - [Pairing and recovery](docs/pairing-recovery.md)
 - [Kiosk diagnostic logging](docs/kiosk-diagnostic-logging.md)
 - [PostgreSQL backup and recovery](docs/backup-recovery.md)

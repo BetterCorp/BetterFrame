@@ -8,4 +8,4 @@ if [ "${BF_EXPECT_CLONE:-false}" = "true" ]; then
   done
 fi
 chown node:node /home/bsb/sec-config.yaml
-exec su node -s /bin/sh -c 'exec node /home/bsb/node_modules/@bsb/base/lib/cli.js'
+exec su node -s /bin/sh -c 'cd /home/bsb/server && exec ./node_modules/.bin/bsb'

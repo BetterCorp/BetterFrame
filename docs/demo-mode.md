@@ -6,6 +6,8 @@ On first enablement the server creates a reserved `demo` tenant in the root tena
 
 Under **Settings → New display layouts**, each tenant can select layouts to automatically assign to newly created displays, and optionally select one of those layouts as the default active layout. This also applies to displays discovered later. Defaults do not modify existing displays or restore assignments removed by an administrator. Deleted layouts are ignored.
 
+To pair into an existing dedicated tenant, set `BF_DEMO_TENANT_SLUG` to its slug before the first enablement. The tenant must be active, isolated, and have no kiosks. Select a startup layout in the tenant settings or provide its exact name in `BF_DEMO_DEFAULT_LAYOUT`. Native deployments use `demoTenantSlug` and `demoDefaultLayout` in `service-api-http`. An existing dedicated demo tenant assigns all eligible layouts to each newly created display and keeps its configured startup layout. The selected tenant must contain only public content.
+
 ## Client and reviewer path
 
 1. Start an unpaired Android/Android TV, Linux, or Windows kiosk against the enabled server.

@@ -136,6 +136,8 @@ export function rowToSetupState(r: Row): SetupState {
 
 export function rowToDisplay(r: Row): Display {
   return {
+    native_name: sn(r["native_name"]),
+    is_available: r["is_available"] == null ? null : b(r["is_available"]),
     id: s(r["id"]),
     name: s(r["name"]),
     index: n(r["index"]),
@@ -195,7 +197,7 @@ export function rowToCameraDevice(r: Row): CameraDevice {
   return {
     id: s(r["id"]),
     name: s(r["name"]),
-    type: "onvif",
+    type: s(r["type"]) as CameraDevice["type"],
     host: s(r["host"]),
     port: n(r["port"]),
     username: sn(r["username"]),
@@ -240,6 +242,7 @@ export function rowToLayoutTemplate(r: Row): LayoutTemplate {
 
 export function rowToLayout(r: Row): Layout {
   return {
+    simple_vms_source_id: sn(r["simple_vms_source_id"]),
     local_short_key: sn(r["local_short_key"]) ?? undefined,
     id: s(r["id"]),
     name: s(r["name"]),
@@ -385,6 +388,7 @@ export function rowToEntity(r: Row): Entity {
     ablesign_screen_id: sn(r["ablesign_screen_id"]),
     managed: !!r["managed"],
     input_options_json: j<Record<string, unknown>>(r["input_options_json"], {}),
+    web_permissions_json: j<NonNullable<Entity["web_permissions_json"]>>(r["web_permissions_json"], {}),
     smart_url_json: j<Entity["smart_url_json"]>(r["smart_url_json"], null),
     created_at: s(r["created_at"]),
   };

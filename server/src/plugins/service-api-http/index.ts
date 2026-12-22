@@ -1,3 +1,6 @@
+import { trustedCaPolicy } from "../../shared/trusted-cas.js";
+import { HOSTNAME_OVERRIDES_CAPABILITY } from "../../shared/hostname-overrides.js";
+import { registerSimpleVmsIngress } from "../../shared/simple-vms-http.js";
 import { selectWindowsRelease, windowsPushRequest, windowsUpdatePolicy } from "../../shared/windows-updates.js";
 import { selectPublicUpdate } from "../../shared/public-update-selection.js";
 import { effectiveFirmwareChannel } from "../../shared/kiosk-channels.js";
@@ -17,7 +20,7 @@ import {
   createEventSchemas,
   type Observable,
 } from "@bsb/base";
-import { H3, serve, readBody, getRequestHeader, getRouterParam, createError } from "h3";
+import { H3, serve, assertBodySize, readBody, getRequestHeader, getRouterParam, createError } from "h3";
 import type { Server } from "srvx";
 
 import type { DbConfig } from "../../shared/db/config.js";
@@ -47,7 +50,7 @@ import type { AuthApi } from "../../shared/auth.js";
 import type { SecretsApi } from "../../shared/secrets.js";
 import type { FirmwareChannel, OsUpdateRelease } from "../../shared/types.js";
 import {
-  PairInitiateBody, PairClaimBody, HeartbeatBody, EventBody,
+  PairInitiateBody, PairClaimBody, HeartbeatBody, EventBody, MachineTrustedCaBody,
   FirmwareAppliedBody, OsAppliedBody, OsStatusBody,
   IoBoxAnnounceBody, IoBoxPairClaimBody, IoBoxHeartbeatBody, IoBoxEventBody,
   validateBody,
@@ -74,6 +77,8 @@ const ConfigSchema = av.object(
     host: av.string().default("127.0.0.1"),
     port: av.int().min(1).max(65535).default(18081),
     enableDemoTenant: av.bool().default(false),
+    demoTenantSlug: av.string().default(""),
+    demoDefaultLayout: av.string().default(""),
     codeTtlSeconds: av.int().min(60).max(3600).default(600),
     // Secrets + auth config (shared with admin-http for now)
     dataDir: av.string().minLength(1).default("/var/lib/betterframe"),
@@ -86,6 +91,7 @@ const ConfigSchema = av.object(
     loginLockoutThreshold: av.int().min(1).default(8),
     loginLockoutSeconds: av.int().min(1).default(900),
     totpIssuer: av.string().minLength(1).default("BetterFrame"),
+    noderedEnabled: av.bool().default(false),
     noderedUrl: av.string().minLength(1).default("http://127.0.0.1:1880"),
     /** MQTT broker URL (e.g. mqtt://broker:1883). Empty = disabled. */
     mqttUrl: av.string().default(""),
@@ -173,7 +179,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
     });
     const codeTtl = this.config.codeTtlSeconds;
     const nodered = initNoderedBridge(
-      { baseUrl: noderedUrl },
+      { baseUrl: noderedUrl, enabled: this.config.noderedEnabled },
       { info: (m) => obs.log.info(m as any, {}), warn: (m) => obs.log.warn(m as any, {}) },
     );
     const firmware = initFirmware(
@@ -238,6 +244,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
     });
 
     registerViewerDeviceAuth(app, repo, auth, secrets, nodered);
+    registerSimpleVmsIngress(app, repo, secrets);
     app.use(async (event, next) => {
       const path = new URL(event.req.url).pathname;
       if (path.startsWith("/api/kiosk/")) return next();
@@ -288,7 +295,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
     const clientFirmwarePublicKey = this.config.clientFirmwarePublicKey || (this.config.clientFirmwarePublicKeyBase64
       ? Buffer.from(this.config.clientFirmwarePublicKeyBase64, "base64").toString("utf8")
       : "");
-    try { await prepareDemo(repo, this.config.enableDemoTenant); }
+    try { await prepareDemo(repo, this.config.enableDemoTenant, this.config.demoTenantSlug, this.config.demoDefaultLayout); }
     catch (error) { obs.log.warn("Demo provisioning failed: {error}", { error: String(error) }); }
     this.demoTimer = setInterval(() => {
       if (this.demoCleanup) return;
@@ -297,7 +304,8 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
       }).finally(() => { this.demoCleanup = undefined; });
     }, 60_000);
     this.demoTimer.unref();
-    registerPairingRoutes(app, repo, auth, secrets, codeTtl, firmware, osUpdates, clientFirmwarePublicKey, this.config.enableDemoTenant);
+    registerPairingRoutes(app, repo, auth, secrets, codeTtl, firmware, osUpdates, clientFirmwarePublicKey,
+      this.config.enableDemoTenant, this.config.demoTenantSlug);
     registerKioskRoutes(app, repo, auth, secrets, nodered, firmware, osUpdates, mqtt, clientFirmwarePublicKey);
     registerIoBoxRoutes(app, repo, auth, nodered, mqtt, firmware, secrets);
 
@@ -357,6 +365,7 @@ async function requireKiosk(
   _auth: AuthApi,
 ): Promise<{
   id: string;
+  key_hash: string;
   tenant_id: string;
   tenant_slug: string;
   tenant_name: string | null;
@@ -449,6 +458,7 @@ function registerPairingRoutes(
   osUpdates: OsUpdateApi,
   clientFirmwarePublicKey: string,
   demoEnabled = false,
+  demoTenantSlug = "",
 ): void {
   // Constructed in-function so the BSB schema extractor (which evaluates the
   // module statically) doesn't see a top-level createRateLimiter call.
@@ -476,7 +486,7 @@ function registerPairingRoutes(
       secureClaim: body.secure_claim,
     });
 
-    return { allowDemo: await demoAvailable(repo, demoEnabled), code: result.code, expires_at: result.expiresAt, expires_in_seconds: result.expiresInSeconds, poll_after_ms: PAIR_POLL_AFTER_MS, polling_secret: result.pollingSecret };
+    return { allowDemo: await demoAvailable(repo, demoEnabled, demoTenantSlug), code: result.code, expires_at: result.expiresAt, expires_in_seconds: result.expiresInSeconds, poll_after_ms: PAIR_POLL_AFTER_MS, polling_secret: result.pollingSecret };
   });
 
   app.post("/api/pair/demo", async (event) => {
@@ -490,7 +500,7 @@ function registerPairingRoutes(
       throw createError({ statusCode: 400, statusMessage: "Only the pairing code and polling secret are accepted" });
     }
     const body = validateBody(PairClaimBody, raw);
-    try { await enrollDemo(repo, auth, secrets, demoEnabled, body.code.trim().toUpperCase(), body.polling_secret); }
+    try { await enrollDemo(repo, auth, secrets, demoEnabled, body.code.trim().toUpperCase(), body.polling_secret, demoTenantSlug); }
     catch { throw createError({ statusCode: 409, statusMessage: "Demo enrollment unavailable; refresh pairing and retry" }); }
     return { status: "confirmed" };
   });
@@ -667,16 +677,16 @@ function displayBaseName(displayName: string): string {
   return idx >= 0 ? displayName.slice(idx + 2) : displayName;
 }
 
-export function findReportedDisplayMatch<T extends { id: string; name: string; index: number }>(
+export function findReportedDisplayMatch<T extends { id: string; name: string; index: number; native_name?: string | null }>(
   existing: T[],
   seenDisplayIds: ReadonlySet<string>,
   reportedName: string,
   reportedIndex: number,
 ): T | undefined {
   return existing.find((display) =>
-    !seenDisplayIds.has(display.id) && displayBaseName(display.name) === reportedName
+    !seenDisplayIds.has(display.id) && (display.native_name ?? displayBaseName(display.name)) === reportedName
   ) ?? existing.find((display) =>
-    !seenDisplayIds.has(display.id) && display.index === reportedIndex
+    !seenDisplayIds.has(display.id) && !display.native_name && display.index === reportedIndex
   );
 }
 
@@ -1054,6 +1064,35 @@ export function registerKioskRoutes(
     });
   });
 
+  app.post("/api/kiosk/web-actions/result", async event => {
+    await assertBodySize(event, 4096);
+    const kiosk = await requireKiosk(event, repo, auth);
+    const body = await readBody<Record<string, unknown>>(event);
+    const display = typeof body?.["display_id"] === "string" ? await repo.getDisplayById(body["display_id"]) : null;
+    if (!display || display.kiosk_id !== kiosk.id) throw createError({ statusCode: 403 });
+    const fields = { request_id: String(body?.["request_id"] ?? "").slice(0,64),
+      display_id: display.id, cell_id: String(body?.["cell_id"] ?? "").slice(0,64),
+      group: String(body?.["group"] ?? "").slice(0,64), ok: body?.["ok"] === true,
+      error: String(body?.["error"] ?? "").slice(0,256) };
+    event.context.obs?.log.info("web action result {request_id}", fields);
+    return { ok: true };
+  });
+
+  app.post("/api/kiosk/trusted-cas", async (event) => {
+    const kiosk = await requireKiosk(event, repo, auth);
+    await assertBodySize(event, 4096);
+    const body = validateBody(MachineTrustedCaBody, await readBody(event));
+    if (body.tenant_id !== kiosk.tenant_id) {
+      throw createError({ statusCode: 403, statusMessage: "Kiosk belongs to a different tenant" });
+    }
+    const trusted_cas = trustedCaPolicy(await repo.listActiveTrustedCas());
+    if (!trusted_cas) throw createError({ statusCode: 409, statusMessage: "Tenant exceeds the active CA limit" });
+    if (body.status) await repo.reportTrustedCas(kiosk.id, body.status, kiosk.key_hash);
+    return new Response(JSON.stringify({ tenant_id: kiosk.tenant_id, trusted_cas }), {
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+  });
+
   // Heartbeat
   app.post("/api/kiosk/heartbeat", async (event) => {
     const kiosk = await requireKiosk(event, repo, auth);
@@ -1076,7 +1115,8 @@ export function registerKioskRoutes(
     const profile = (event.context as any).kioskProfile;
     const viewer = isAndroidViewer(profile);
     const orderedPower = viewer && (body.capabilities?.includes("android-standby-v1") || profile?.capabilities?.includes("android-standby-v1"));
-    if (viewer && body.displays.length > 1) throw createError({ statusCode: 400, statusMessage: "Android viewer supports one display" });
+    if (viewer && (body.displays?.length ?? 0) > 1) throw createError({ statusCode: 400, statusMessage: "Android viewer supports one display" });
+    if (!viewer && body.capabilities) await repo.updateKiosk(kiosk.id, { capabilities: [...new Set(body.capabilities)] } as any);
     if (viewer && body.capabilities) {
       // The restrictive identity cannot be removed by a later heartbeat.
       await repo.updateKiosk(kiosk.id, { capabilities: [...new Set(["android-viewer", ...body.capabilities])] } as any);
@@ -1122,6 +1162,8 @@ export function registerKioskRoutes(
         pipelines: body.pipeline_stats,
       }),
     });
+
+    if (body.trusted_ca_status) await repo.reportTrustedCas(kiosk.id, body.trusted_ca_status, kiosk.key_hash);
 
     // Managed-config echo: kiosk reports the version it has successfully
     // applied. Persist for the admin UI to render. Error string clears on a
@@ -1179,22 +1221,25 @@ export function registerKioskRoutes(
     }
 
     // Sync displays reported by the kiosk
-    if (Array.isArray(body.displays)) {
+    let displayBundleChanged = false;
+    const reportedDisplays = body.displays;
+    if (reportedDisplays) {
       const displaySpan = event.context.obs?.startSpan("heartbeat-display-sync", {
         "kiosk.id": String(kiosk.id),
-        "display.reported_count": body.displays.length,
+        "display.reported_count": reportedDisplays.length,
       });
       let currentDisplay = "";
       let currentIndex = -1;
       let createdCount = 0;
       let updatedCount = 0;
       let removedCount = 0;
+      let disconnectedCount = 0;
       try {
       await withPowerStateLock(kiosk.id, async () => {
       const enforcePowerOrder = orderedPower || (viewer && hasPowerSession(kiosk.id));
       const existing = await repo.listDisplaysForKiosk(kiosk.id);
       const seenDisplayIds = new Set<string>();
-      for (const [position, reported] of body.displays.entries()) {
+      for (const [position, reported] of reportedDisplays.entries()) {
         const reportedIndex = Number.isInteger(reported.index) && reported.index! >= 0
           ? reported.index!
           : position;
@@ -1206,6 +1251,8 @@ export function registerKioskRoutes(
         const acceptsPower = !enforcePowerOrder || (validPowerState && heartbeatPowerSampleAllowed(kiosk.id, sample));
         const match = findReportedDisplayMatch(existing, seenDisplayIds, reported.name, reportedIndex);
         if (match) {
+          const nextName = displayBaseName(match.name) === (match.native_name ?? reported.name) ? displayName : match.name;
+          if (match.native_name !== reported.name || match.index !== reportedIndex || match.name !== nextName) displayBundleChanged = true;
           seenDisplayIds.add(match.id);
           const powerState = !acceptsPower ? null : reported.power_state === "awake" || reported.power_state === "standby"
             ? reported.power_state
@@ -1213,19 +1260,21 @@ export function registerKioskRoutes(
               ? "unknown"
               : null;
           if (
-            match.name !== displayName
+            match.is_available !== true
+            || match.name !== nextName
+            || match.native_name !== reported.name
             || match.index !== reportedIndex
             || match.width_px !== reported.width_px
             || match.height_px !== reported.height_px
-            || (!viewer && !match.is_enabled)
             || (powerState != null && match.actual_power_state !== powerState)
           ) {
             await repo.updateDisplay(match.id, {
-              name: displayName,
+              name: nextName,
+              native_name: reported.name,
+              is_available: true,
               index: reportedIndex,
               width_px: reported.width_px,
               height_px: reported.height_px,
-              is_enabled: viewer ? match.is_enabled : true,
               ...(powerState != null ? {
                 actual_power_state: powerState,
                 actual_power_state_at: new Date().toISOString(),
@@ -1251,12 +1300,12 @@ export function registerKioskRoutes(
             : reported.power_state === "unknown"
               ? "unknown"
               : null;
-          if (powerState != null) {
-            await repo.updateDisplay(created.id, {
-              actual_power_state: powerState,
-              actual_power_state_at: new Date().toISOString(),
-            } as any);
-          }
+          await repo.updateDisplay(created.id, {
+            native_name: reported.name,
+            is_available: true,
+            ...(powerState != null ? { actual_power_state: powerState, actual_power_state_at: new Date().toISOString() } : {}),
+          } as any);
+          displayBundleChanged = true;
           seenDisplayIds.add(created.id);
           createdCount += 1;
           displaySpan?.log.info("created display {id} {name} at index {index}", {
@@ -1271,10 +1320,18 @@ export function registerKioskRoutes(
         if (seenDisplayIds.has(display.id)) continue;
         if (await repo.deleteDisplayIfUnused(display.id)) {
           removedCount += 1;
+          displayBundleChanged = true;
           displaySpan?.log.info("removed stale display {id} {name}", {
             id: display.id,
             name: display.name,
           });
+        } else if (display.is_available !== false || display.actual_power_state !== "unknown" || display.actual_power_state_at != null) {
+          await repo.updateDisplay(display.id, {
+            is_available: false,
+            actual_power_state: "unknown",
+            actual_power_state_at: null,
+          });
+          if (display.is_available !== false) disconnectedCount += 1;
         }
       }
       displaySpan?.end({
@@ -1283,6 +1340,7 @@ export function registerKioskRoutes(
         "display.created_count": createdCount,
         "display.updated_count": updatedCount,
         "display.removed_count": removedCount,
+        "display.disconnected_count": disconnectedCount,
       });
       });
       } catch (cause) {
@@ -1296,10 +1354,19 @@ export function registerKioskRoutes(
       }
     }
 
+    if (!viewer && displayBundleChanged) getCoordinator().notifyKioskBundleChanged(kiosk.id);
+
     // Re-read kiosk so we see the freshly-persisted applied_version above when
     // computing whether the server still has a newer config to deliver.
     const fresh = await repo.getKioskById(kiosk.id);
-    if (viewer) return { ok: true, now: new Date().toISOString(), viewer_profile: "android-viewer-v1" };
+    // Trust must converge even when this player has no display/layout bundle.
+    const trusted_cas = trustedCaPolicy(await repo.listActiveTrustedCas());
+    const acceptsHostnamePolicy = (body.capabilities ?? fresh?.capabilities ?? []).includes(HOSTNAME_OVERRIDES_CAPABILITY);
+    if (acceptsHostnamePolicy && body.hostname_policy_status) {
+      await repo.reportHostnamePolicy(kiosk.id, body.hostname_policy_status, kiosk.key_hash);
+    }
+    const hostnamePolicy = acceptsHostnamePolicy ? { hostname_policy: await repo.kioskHostnamePolicy(kiosk.id) } : {};
+    if (viewer) return { ok: true, now: new Date().toISOString(), viewer_profile: "android-viewer-v1", trusted_cas, ...hostnamePolicy };
     const updateSchedule = normalizeUpdateSchedule(await repo.getSetupExtra("update_schedule"));
     let pendingConfig: { version: number; config: unknown } | undefined;
     const isWindowsClient = Array.isArray(fresh?.capabilities) && fresh.capabilities.includes("windows");
@@ -1322,6 +1389,8 @@ export function registerKioskRoutes(
     return {
       ok: true,
       now: new Date().toISOString(),
+      trusted_cas,
+      ...hostnamePolicy,
       firmware_channel: effectiveFirmwareChannel(fresh),
       firmware_target_version: fresh?.firmware_target_version ?? null,
       os_update_channel: fresh?.os_update_channel ?? "stable",

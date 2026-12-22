@@ -70,6 +70,7 @@ export const ConfigSchema = av.object(
     argon2Parallelism: av.int().min(1).default(2),
     totpIssuer: av.string().minLength(1).default("BetterFrame"),
     cookieName: av.string().minLength(1).default("betterframe_session"),
+    noderedEnabled: av.bool().default(false),
     noderedUrl: av.string().minLength(1).default("http://127.0.0.1:1880"),
     selfUrl: av.string().minLength(1).default("http://127.0.0.1:18080"),
     systemdCredsDir: av.string().default(""),

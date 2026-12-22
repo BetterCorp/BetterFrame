@@ -95,12 +95,10 @@ mount -t tmpfs tmpfs "${WORK}/root/run"
 cp "$KIOSK_BIN" "${WORK}/root/tmp/betterframe-kiosk"
 mkdir -p "${WORK}/root/tmp/bf-files"
 cp "${REPO_ROOT}/deploy/systemd/betterframe-kiosk.service" "${WORK}/root/tmp/bf-files/"
+cp "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.py" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.service" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.path" "${REPO_ROOT}/deploy/systemd/betterframe-trusted-cas.timer" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/systemd/betterframe-log-upload.service" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/systemd/betterframe-journal-storage.service" "${REPO_ROOT}/deploy/systemd/var-log-journal.mount" "${REPO_ROOT}/deploy/journald/flush-storage.conf" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/journald/betterframe.conf" "${WORK}/root/tmp/bf-files/betterframe-journald.conf"
-cp "${REPO_ROOT}/deploy/systemd/betterframe-mediamtx.service" "${WORK}/root/tmp/bf-files/"
-cp "${REPO_ROOT}/deploy/mediamtx.yml" "${WORK}/root/tmp/bf-files/"
-cp "${REPO_ROOT}/deploy/mediamtx.version" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/systemd/betterframe-firmware-rollback.sh" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/systemd/betterframe-rauc-mark-good.service" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/systemd/betterframe-rauc-mark-good.sh" "${WORK}/root/tmp/bf-files/"
@@ -113,7 +111,8 @@ cp "${REPO_ROOT}/deploy/systemd/betterframe-seal-key.sh" "${WORK}/root/tmp/bf-fi
 cp "${REPO_ROOT}/deploy/scripts/randomize-image-users.sh" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/tmpfiles/betterframe-kiosk.conf" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/udev/90-betterframe-no-hid.rules" "${WORK}/root/tmp/bf-files/"
-cp "${REPO_ROOT}/deploy/pam.d/cage" "${WORK}/root/tmp/bf-files/cage.pam"
+cp "${REPO_ROOT}/deploy/pam.d/betterframe-kiosk" "${WORK}/root/tmp/bf-files/betterframe-kiosk.pam"
+cp "${REPO_ROOT}/deploy/sway/betterframe.conf" "${WORK}/root/tmp/bf-files/betterframe-sway.conf"
 cp "${REPO_ROOT}/deploy/rauc/system-x86.conf" "${WORK}/root/tmp/bf-files/rauc-system.conf"
 cp "${REPO_ROOT}/deploy/systemd/rauc.service" "${WORK}/root/tmp/bf-files/"
 cp "${REPO_ROOT}/deploy/dbus/de.pengutronix.rauc.service" "${WORK}/root/tmp/bf-files/"
@@ -158,7 +157,7 @@ apt-get -y install --no-install-recommends \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav gstreamer1.0-tools v4l-utils wlr-randr \
   gstreamer1.0-vaapi va-driver-all mesa-va-drivers vainfo intel-gpu-tools \
-  polkitd rauc dosfstools nftables cloud-guest-utils e2fsprogs openssl udev tpm2-tools qemu-guest-agent
+  polkitd rauc dosfstools nftables cloud-guest-utils e2fsprogs openssl python3 udev tpm2-tools qemu-guest-agent
 
 locale-gen en_US.UTF-8 || true
 update-locale LANG=en_US.UTF-8 || true
@@ -171,21 +170,15 @@ done
 
 install -d -o bfkiosk -g bfkiosk -m 755 /opt/betterframe/kiosk
 install -m 755 /tmp/betterframe-kiosk /opt/betterframe/kiosk/betterframe-kiosk
-MEDIAMTX_VERSION="$(cat /tmp/bf-files/mediamtx.version)"
-MEDIAMTX_ARCHIVE="mediamtx_v${MEDIAMTX_VERSION}_linux_amd64.tar.gz"
-curl -fsSLO "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/${MEDIAMTX_ARCHIVE}"
-curl -fsSLO "https://github.com/bluenviron/mediamtx/releases/download/v${MEDIAMTX_VERSION}/checksums.sha256"
-grep -F "${MEDIAMTX_ARCHIVE}" checksums.sha256 | sha256sum -c -
-tar -xzf "${MEDIAMTX_ARCHIVE}" mediamtx
-install -d -m 755 /opt/betterframe/mediamtx
-install -m 755 mediamtx /opt/betterframe/mediamtx/mediamtx
-rm -f mediamtx "${MEDIAMTX_ARCHIVE}" checksums.sha256
 install -d -o bfkiosk -g bfkiosk -m 755 /var/lib/betterframe/kiosk
 install -d -o bfkiosk -g bfkiosk -m 750 /var/lib/betterframe/recordings
 install -d -m 755 /etc/betterframe
 printf '%s\n' "@VERSION@" > /etc/betterframe/os-version
 printf '%s\n' "betterframe-x86_64-generic" > /etc/betterframe/os-compatibility
 
+install -m 755 /tmp/bf-files/betterframe-trusted-cas.py /usr/local/sbin/betterframe-trusted-cas.py
+install -m 644 /tmp/bf-files/betterframe-trusted-cas.service /tmp/bf-files/betterframe-trusted-cas.path /tmp/bf-files/betterframe-trusted-cas.timer /etc/systemd/system/
+systemctl enable betterframe-trusted-cas.service betterframe-trusted-cas.path betterframe-trusted-cas.timer
 install -m 644 /tmp/bf-files/betterframe-kiosk.service /etc/systemd/system/betterframe-kiosk.service
 install -m 644 /tmp/bf-files/betterframe-log-upload.service /etc/systemd/system/betterframe-log-upload.service
 install -d -m 755 /etc/systemd/journald.conf.d /var/log/journal
@@ -195,9 +188,8 @@ install -d -m 755 /etc/systemd/system/systemd-journal-flush.service.d
 install -m 644 /tmp/bf-files/flush-storage.conf /etc/systemd/system/systemd-journal-flush.service.d/betterframe.conf
 systemctl enable var-log-journal.mount betterframe-log-upload.service
 
-install -m 644 /tmp/bf-files/betterframe-mediamtx.service /etc/systemd/system/betterframe-mediamtx.service
-install -m 644 /tmp/bf-files/mediamtx.yml /etc/betterframe/mediamtx.yml
-install -m 644 /tmp/bf-files/cage.pam /etc/pam.d/cage
+install -m 644 /tmp/bf-files/betterframe-kiosk.pam /etc/pam.d/betterframe-kiosk
+install -D -m 644 /tmp/bf-files/betterframe-sway.conf /etc/sway/betterframe.conf
 install -m 755 /tmp/bf-files/betterframe-firmware-rollback.sh /usr/local/sbin/betterframe-firmware-rollback.sh
 install -m 644 /tmp/bf-files/betterframe-rauc-mark-good.service /etc/systemd/system/betterframe-rauc-mark-good.service
 install -m 755 /tmp/bf-files/betterframe-rauc-mark-good.sh /usr/local/sbin/betterframe-rauc-mark-good.sh
@@ -215,18 +207,6 @@ After=betterframe-seal-key.service
 TPMUNIT
 install -d -m 755 /etc/systemd/system/betterframe-log-upload.service.d
 cp /etc/systemd/system/betterframe-kiosk.service.d/tpm-storage.conf /etc/systemd/system/betterframe-log-upload.service.d/tpm-storage.conf
-install -d -m 755 /etc/sway
-cat > /etc/sway/betterframe.conf <<'SWAY'
-default_border none
-default_floating_border none
-focus_follows_mouse no
-exec /bin/sh -c '/opt/betterframe/kiosk/betterframe-kiosk; /usr/bin/swaymsg exit'
-SWAY
-cat > /etc/systemd/system/betterframe-kiosk.service.d/x86-compositor.conf <<'SWAYUNIT'
-[Service]
-ExecStart=
-ExecStart=/bin/sh -lc 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; exec /usr/bin/sway --config /etc/sway/betterframe.conf'
-SWAYUNIT
 install -m 755 /tmp/bf-files/randomize-image-users.sh /usr/local/sbin/randomize-image-users.sh
 install -m 644 /tmp/bf-files/betterframe-kiosk.conf /etc/tmpfiles.d/betterframe-kiosk.conf
 install -m 644 /tmp/bf-files/90-betterframe-no-hid.rules /etc/udev/rules.d/90-betterframe-no-hid.rules
@@ -304,7 +284,7 @@ NAutoVTs=0
 ReserveVT=0
 LOGIND
 
-systemctl enable systemd-networkd systemd-resolved systemd-timesyncd seatd nftables qemu-guest-agent betterframe-seal-key betterframe-mediamtx betterframe-kiosk betterframe-rauc-mark-good betterframe-expand-data rauc
+systemctl enable systemd-networkd systemd-resolved systemd-timesyncd seatd nftables qemu-guest-agent betterframe-seal-key betterframe-kiosk betterframe-rauc-mark-good betterframe-expand-data rauc
 systemctl set-default multi-user.target
 for dm in lightdm gdm gdm3 sddm; do systemctl disable "$dm.service" 2>/dev/null || true; systemctl mask "$dm.service" 2>/dev/null || true; done
 for tty in 1 2 3 4 5 6; do systemctl disable "getty@tty${tty}.service" 2>/dev/null || true; systemctl mask "getty@tty${tty}.service" 2>/dev/null || true; done

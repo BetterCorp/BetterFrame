@@ -1,3 +1,4 @@
+import { webPermissionsSchema } from "../../shared/web-permissions.js";
 import * as av from "anyvali";
 
 const id = av.string().minLength(1).maxLength(128);
@@ -10,7 +11,7 @@ const cameraStream = av.object(
   {
     id,
     role: streamRole,
-    name: av.string().minLength(1).maxLength(128),
+    name: av.string().minLength(1).maxLength(512),
     rtsp_uri: av.string().minLength(1),
     width: av.nullable(av.int().min(1).max(8192)),
     height: av.nullable(av.int().min(1).max(8192)),
@@ -25,14 +26,15 @@ const bundleCamera = av.object(
     id,
     local_short_key: av.optional(av.string().minLength(6).maxLength(6)),
     device_id: av.optional(av.nullable(id)),
-    device_name: av.optional(av.nullable(av.string().maxLength(128))),
-    name: av.string().minLength(1).maxLength(128),
+    device_name: av.optional(av.nullable(av.string().maxLength(255))),
+    name: av.string().minLength(1).maxLength(1024),
     camera_number: av.nullable(av.string().maxLength(128)),
     labels: av.array(av.string().maxLength(128)),
     capabilities: av.array(av.string().maxLength(128)),
     enabled: av.bool(),
     last_seen_at: av.nullable(av.string().maxLength(64)),
     simple_vms_managed: av.bool(),
+    simple_vms_http_url: av.optional(av.nullable(av.string().maxLength(2048))),
     recording_config: av.record(av.any()),
     type: av.string().minLength(1).maxLength(32),
     onvif_host: av.nullable(av.string().maxLength(255)),
@@ -90,7 +92,10 @@ const bundleCell = av.object(
     cooling_timeout_seconds: av.nullable(av.int().min(0)),
     fit: av.enum_(["cover", "contain", "fill"] as const),
     smart_url: av.optional(smartUrl),
+    web_permissions: av.optional(webPermissionsSchema),
+    web_actions: av.optional(av.object({ revision: av.string(), on_load: av.array(smartUrlStep), groups: av.record(av.array(smartUrlStep)) }, { unknownKeys: "reject" })),
     local_storage: av.optional(av.record(av.string())),
+    input_options: av.optional(av.record(av.any())),
   },
   { unknownKeys: "reject" },
 );
@@ -99,7 +104,7 @@ const bundleLayout = av.object(
   {
     id,
     local_short_key: av.optional(av.string().minLength(6).maxLength(6)),
-    name: av.string().minLength(1).maxLength(128),
+    name: av.string().minLength(1).maxLength(1024),
     grid_cols: av.int().min(1).max(64),
     grid_rows: av.int().min(1).max(64),
     priority: layoutPriority,
@@ -109,6 +114,7 @@ const bundleLayout = av.object(
     resets_idle_timer: av.bool(),
     is_default: av.bool(),
     cells: av.array(bundleCell),
+    input_options: av.optional(av.record(av.any())),
   },
   { unknownKeys: "reject" },
 );
@@ -116,7 +122,7 @@ const bundleLayout = av.object(
 const bundleDisplay = av.object(
   {
     id,
-    name: av.string().minLength(1).maxLength(128),
+    name: av.string().minLength(1).maxLength(512),
     width_px: av.int().min(1),
     height_px: av.int().min(1),
     idle_timeout_seconds: av.int().min(0),
@@ -129,7 +135,9 @@ const bundleDisplay = av.object(
 const bundleDisplayWithLayouts = av.object(
   {
     id,
-    name: av.string().minLength(1).maxLength(128),
+    physical_index: av.optional(av.int().min(0)),
+    native_name: av.optional(av.string().minLength(1).maxLength(512)),
+    name: av.string().minLength(1).maxLength(512),
     width_px: av.int().min(1),
     height_px: av.int().min(1),
     idle_timeout_seconds: av.int().min(0),
@@ -165,7 +173,8 @@ const operatorConsole = av.object(
   {
     enabled: av.bool(),
     host: av.nullable(av.string().maxLength(255)),
-    port: av.int().min(1).max(65535),
+    // Zero represents the disabled console in an empty desktop assignment.
+    port: av.int().min(0).max(65535),
     tools: av.array(operatorTool),
     simple_vms: av.object({
       enabled: av.bool(),
@@ -176,11 +185,23 @@ const operatorConsole = av.object(
   { unknownKeys: "reject" },
 );
 
+const catalogOrigin = av.object({
+  provider: av.string(), source_id: id, instance_id: av.string(), external_id: av.string(),
+}, { unknownKeys: "reject" });
+const catalogMetadata = av.object({
+  camera_origins: av.record(catalogOrigin),
+  groups: av.array(av.object({ id: av.string(), name: av.string(), layout_id: id,
+    camera_ids: av.array(id), origin: catalogOrigin }, { unknownKeys: "reject" })),
+}, { unknownKeys: "reject" });
+
 export const kioskBundle = av.object(
   {
+    trusted_cas: av.optional(av.array(av.object({ pem: av.string().maxLength(16384), fingerprint_sha256: av.string().minLength(64).maxLength(64) }, { unknownKeys: "reject" })).maxItems(32)),
+    catalog_metadata: av.optional(catalogMetadata),
     kiosk_id: id,
-    kiosk_name: av.string().minLength(1).maxLength(128),
-    display: bundleDisplay,
+    kiosk_name: av.string().minLength(1).maxLength(512),
+    tenant_slug: av.optional(id),
+    display: av.nullable(bundleDisplay),
     layouts: av.array(bundleLayout),
     displays: av.array(bundleDisplayWithLayouts),
     cameras: av.array(bundleCamera),

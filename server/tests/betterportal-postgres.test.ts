@@ -314,11 +314,14 @@ test(
           title: "Writer",
           permissions: [
             "frame.layouts",
+            "frame.layouts.detail",
             "frame.layouts.cells",
             "frame.layouts.cells.detail",
             "frame.layouts.clone",
             "frame.cameras",
+            "frame.cameras.detail",
             "frame.entities",
+            "frame.entities.detail",
           ].map((viewId) => ({
             serviceId,
             viewId,
@@ -358,12 +361,11 @@ test(
       id: "admin",
       title: "Administrator",
       permissions: registry.routes.flatMap((route) =>
-        Object.values(route.methodRoutes).flatMap((operation) =>
-          (operation.auth?.permissions ?? []).map((grant) => ({
-            ...grant,
-            serviceId,
-          })),
-        ),
+        Object.entries(route.methodRoutes).flatMap(([method, operation]) => [
+          // BP 11.3 adds the protected operation's own view grant to authored prerequisites.
+          {serviceId,viewId:route.viewId,permissions:[method === "POST" ? "create" : method === "DELETE" ? "delete" : method === "PUT" || method === "PATCH" ? "update" : "read"]},
+          ...(operation.auth?.permissions ?? []).map((grant) => ({ ...grant,serviceId })),
+        ]),
       ),
     } as never);
     let provisionCalls = 0;

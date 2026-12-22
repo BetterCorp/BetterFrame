@@ -1,10 +1,17 @@
+import { kioskCatalogMetadata, type CatalogMetadata } from "./kiosk-catalog.js";
+import { resolveWebPermissions, type WebPermissions } from "./web-permissions.js";
+import { bundleWebActions, type BundleWebActions } from "./web-actions.js";
+import { simpleVmsViewerCredentials, reconcileSimpleVmsAssignments, simpleVmsCamerasForKiosk } from "./simple-vms.js";
+import { simpleVmsStreamUri } from "./simple-vms-schema.js";
+import { simpleVmsLayoutAllowed } from "./simple-vms-access.js";
 import { blockOverlay, createOverlayBatchRenderer, overlayPlaybackDocument } from "./overlays.js";
 /**
  * Bundle generation — display-chain routing.
  *
  * kiosk → enabled displays → layouts/cells plus operate-label cameras.
  */
-import { createHash } from "node:crypto";
+import { trustedCaPolicy, type BundleTrustedCa } from "./trusted-cas.js";
+import { createHash, createHmac } from "node:crypto";
 import type { Observable } from "@bsb/base";
 import type { Repository } from "./db/repository.js";
 import type { SecretsApi } from "./secrets.js";
@@ -52,6 +59,7 @@ export interface BundleCamera {
   enabled: boolean;
   last_seen_at: string | null;
   simple_vms_managed: boolean;
+  simple_vms_http_url?: string | null;
   recording_config: Record<string, unknown>;
   type: string;
   onvif_host: string | null;
@@ -79,6 +87,8 @@ export interface BundleCamera {
 }
 
 export interface BundleCell {
+  web_actions?: BundleWebActions;
+  web_permissions?: WebPermissions;
   overlay_html?: string;
   view_id: string;
   entity_id: string | null;
@@ -143,6 +153,8 @@ export interface BundleDisplay {
 }
 
 export interface BundleDisplayWithLayouts extends BundleDisplay {
+  physical_index?: number;
+  native_name?: string;
   layouts: BundleLayout[];
 }
 
@@ -157,6 +169,8 @@ export interface BundleGpioBinding {
 }
 
 export interface KioskBundle {
+  trusted_cas?: BundleTrustedCa[];
+  catalog_metadata?: CatalogMetadata;
   kiosk_id: string;
   kiosk_name: string;
   tenant_slug: string;
@@ -164,7 +178,7 @@ export interface KioskBundle {
    * @deprecated Use `displays` (array). Kept for backward compat with older
    * kiosk builds that consume a single display. Mirrors `displays[0]`.
    */
-  display: BundleDisplay;
+  display: BundleDisplay | null;
   /**
    * @deprecated Use `displays[N].layouts`. Mirrors `displays[0].layouts` for
    * older kiosk builds.
@@ -228,6 +242,9 @@ export async function generateBundle(
     }
   }
 
+  await reconcileSimpleVmsAssignments(repo);
+  const vmsCameras = new Map((await simpleVmsCamerasForKiosk(repo, kioskId)).map(c => [c.camera_id, c]));
+  const managedCameraIds = new Set((await repo.adapter.all<{ camera_id: string }>("SELECT camera_id FROM simple_vms_cameras")).map(c => c.camera_id));
   phase = "load-displays";
   // Find all displays for this kiosk (displays now point to kiosks via kiosk_id)
   const kioskDisplays = await repo.listDisplaysForKiosk(kioskId);
@@ -237,12 +254,21 @@ export async function generateBundle(
     : (kiosk.display_id ? [await repo.getDisplayById(kiosk.display_id)].filter((d): d is NonNullable<typeof d> => d != null) : []);
 
   // Admin can disable a display — kiosk must never open a window on it.
-  const enabledDisplays = allDisplays.filter((d) => d.is_enabled);
+  const enabledDisplays = kiosk.enabled !== false ? allDisplays.filter((d) => d.is_enabled) : [];
   const displays = viewer ? enabledDisplays.slice(0, 1) : enabledDisplays;
   if (displays.length === 0) {
     span?.log.info("bundle: kiosk {id} has no enabled displays", { id: String(kioskId) });
     span?.end();
-    return null;
+    const empty: KioskBundle = {
+      trusted_cas: trustedCaPolicy(await repo.listActiveTrustedCas()),
+      kiosk_id: kioskId, kiosk_name: kiosk.name, tenant_slug: "default",
+      display: null, layouts: [], displays: [], cameras: [], gpio_bindings: [],
+      operator_console: { enabled: false, host: null, port: 0, tools: [],
+        simple_vms: { enabled: false, storage_path: null, settings: {} } },
+      version: "",
+    };
+    empty.version = createHash("sha256").update(JSON.stringify(empty)).digest("hex");
+    return empty;
   }
 
   if (viewer && !kioskEncryptKey) {
@@ -261,13 +287,21 @@ export async function generateBundle(
   const cameraById = new Map(layoutCameras.map((camera) => [camera.id, camera]));
   for (const camera of operateCameras) cameraById.set(camera.id, camera);
   let cameras = [...cameraById.values()].sort((a, b) => a.name.localeCompare(b.name));
+  for (const cameraId of vmsCameras.keys()) {
+    if (!cameraById.has(cameraId)) {
+      const camera = await repo.getCameraById(cameraId);
+      if (camera?.enabled) cameraById.set(cameraId, camera);
+    }
+  }
+  cameras = [...cameraById.values()].filter(c => !managedCameraIds.has(c.id) || vmsCameras.has(c.id))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const deviceNames = new Map((await repo.listCameraDevices()).map((device) => [device.id, device.name]));
   const stableEncryptedValues = new Map<string, string>();
   const renderBundleOverlay = createOverlayBatchRenderer();
 
   function encryptForBundle(plaintext: string, key: string, stableContext: string): string {
     const ciphertext = secrets.encryptForCluster(plaintext, key);
-    stableEncryptedValues.set(ciphertext, stableSecretFingerprint(stableContext, plaintext));
+    stableEncryptedValues.set(ciphertext, stableSecretFingerprint(secrets.deriveKey("bundle:secret-fingerprint:v1"), stableContext, plaintext));
     return ciphertext;
   }
 
@@ -279,13 +313,30 @@ export async function generateBundle(
       steps: raw.steps.map((source) => {
         const step = { ...source };
         const key = kioskEncryptKey ?? clusterKey;
-        if (step.value != null && step.type === "fill" && key) {
-          step.value_encrypted = encryptForBundle(step.value, key, `smart-url:entity:${ent.id}:${String(step.selector ?? "")}`);
+        if (step.value != null && step.type === "fill") {
+          if (key) step.value_encrypted = encryptForBundle(step.value, key, `smart-url:entity:${ent.id}:${String(step.selector ?? "")}`);
           delete step.value;
         }
         return step;
       }),
     };
+  }
+
+  function cellWebActions(cell: import("./types.js").LayoutCell, entity: Entity | null): BundleWebActions | undefined {
+    if (viewer) return undefined;
+    const config = bundleWebActions(cell, entity, secrets);
+    if (!config) return undefined;
+    const key = kioskEncryptKey ?? clusterKey;
+    const encryptSteps = (steps: typeof config.on_load) => steps.map(source => {
+      const step = { ...source };
+      if (step.type === "fill" && step.value != null) {
+        if (key) step.value_encrypted = encryptForBundle(step.value, key, `web-action:${cell.id}:${step.selector ?? ""}`);
+        delete step.value;
+      }
+      return step;
+    });
+    return { revision: config.revision, on_load: encryptSteps(config.on_load),
+      groups: Object.fromEntries(Object.entries(config.groups).map(([name,steps]) => [name,encryptSteps(steps)])) };
   }
 
   async function resolveEntityContent(ent: Entity): Promise<{
@@ -331,6 +382,7 @@ export async function generateBundle(
     const result: BundleLayout[] = [];
     const virtualLayouts = new Map<string, BundleLayout>();
     for (const l of layouts) {
+      if (!await simpleVmsLayoutAllowed(repo.adapter, l.id, kioskId)) continue;
       const cells = await repo.layoutCells(l.id);
       let gridCols = 1;
       let gridRows = 1;
@@ -350,12 +402,14 @@ export async function generateBundle(
         let cellLocalStorage: Record<string, string> | undefined;
         let cellInputOptions: Record<string, unknown> | undefined = c.input_options_json;
         let cellSmartUrl: BundleCell["smart_url"];
+        let actionEntity: Entity | null = null;
         let cameraId = c.camera_id;
         let webUrl = c.web_url;
         let htmlContent = c.html_content;
         if (c.entity_id != null) {
           const ent = await repo.getEntityById(c.entity_id);
           if (ent) {
+            actionEntity = ent;
             const resolved = await resolveEntityContent(ent);
             contentType = resolved.contentType;
             cameraId = resolved.cameraId;
@@ -368,6 +422,7 @@ export async function generateBundle(
               : cellInputOptions;
           }
         }
+        if (contentType === "camera" && cameraId && managedCameraIds.has(cameraId) && !vmsCameras.has(cameraId)) continue;
         let overlayHtml: string | undefined;
         try {
           const overlay = blockOverlay(c.options);
@@ -395,6 +450,8 @@ export async function generateBundle(
           fit: c.fit,
           // Blocks cannot override entity authentication.
           smart_url: cellSmartUrl,
+          web_actions: cellWebActions(c, actionEntity),
+          ...(!viewer && ["web","html"].includes(contentType) ? { web_permissions: resolveWebPermissions(actionEntity?.web_permissions_json) } : {}),
           local_storage: cellLocalStorage,
           input_options: cellInputOptions,
         };
@@ -404,7 +461,7 @@ export async function generateBundle(
           if (ent) {
             // Entity fullscreen views have no originating block. Keep block data
             // and click/hold actions out of their reusable virtual cells.
-            const { overlay_html: _blockOverlay, ...entityCell } = bundleCell;
+            const { overlay_html: _blockOverlay, web_actions: _blockActions, ...entityCell } = bundleCell;
             const { events: _cellEvents, ...fullscreenInputOptions } =
               (bundleCell.input_options ?? {}) as Record<string, unknown>;
             virtualLayouts.set(c.entity_id, {
@@ -441,7 +498,7 @@ export async function generateBundle(
         priority: l.priority,
         cooling_timeout_seconds: l.cooling_timeout_seconds,
         idle_timeout_seconds: l.idle_timeout_seconds,
-        preload_camera_ids: viewer ? [] : l.preload_camera_ids,
+        preload_camera_ids: viewer ? [] : l.preload_camera_ids.filter(id => !managedCameraIds.has(id) || vmsCameras.has(id)),
         resets_idle_timer: l.resets_idle_timer,
         is_default: defaultLayoutId === l.id,
         cells: bundleCells,
@@ -477,6 +534,7 @@ export async function generateBundle(
           cooling_timeout_seconds: null,
           fit: "contain",
           smart_url: entitySmartUrl(ent),
+          web_permissions: resolveWebPermissions(ent.web_permissions_json),
           local_storage: resolved.localStorage,
           input_options: viewer ? undefined : ent.input_options_json,
         }],
@@ -501,6 +559,8 @@ export async function generateBundle(
   const bundleDisplays: BundleDisplayWithLayouts[] = [];
   for (const display of displays) {
     bundleDisplays.push({
+      physical_index: display.index,
+      native_name: display.native_name ?? undefined,
       id: display.id,
       name: stripDisplayKioskPrefix(display.name, kiosk.name),
       width_px: display.width_px,
@@ -519,7 +579,8 @@ export async function generateBundle(
       const camera = await repo.getCameraById(id);
       if (camera?.enabled) cameras.push(camera);
     }
-    cameras.sort((a, b) => a.name.localeCompare(b.name));
+    cameras = cameras.filter(c => !managedCameraIds.has(c.id) || vmsCameras.has(c.id));
+    cameras.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
 
   phase = "event-ownership";
@@ -551,7 +612,7 @@ export async function generateBundle(
   for (const cam of cameras) {
     phase = `build-camera-streams:${cam.id}`;
     const streams = await repo.listCameraStreams(cam.id);
-    const effectiveStreams = streams.length > 0 ? streams : (
+    let effectiveStreams: Array<Pick<import("./types.js").CameraStream, "id" | "role" | "name" | "profile_token" | "rtsp_uri" | "width" | "height" | "encoding" | "framerate">> = streams.length > 0 ? streams : (
       cam.type === "rtsp" && cam.rtsp_url
         ? [{
           id: "",
@@ -567,7 +628,15 @@ export async function generateBundle(
         : []
     );
     phase = `build-camera-credentials:${cam.id}`;
-    const playbackCreds = resolvePlaybackCredentials(cam, effectiveStreams);
+    const vms = vmsCameras.get(cam.id);
+    if (managedCameraIds.has(cam.id) && !vms) continue;
+    if (vms) {
+      const address = vms.use_local_address ? vms.local_address : vms.external_address;
+      if (!address) continue;
+      effectiveStreams = effectiveStreams.map(stream => ({ ...stream,
+        rtsp_uri: simpleVmsStreamUri(address, vms.external_id, stream.profile_token ?? "") }));
+    }
+    const playbackCreds = vms ? simpleVmsViewerCredentials(vms.viewer_username, secrets.decryptString(vms.viewer_password_encrypted, "simple-vms-viewer"), kioskId, vms.external_id) : resolvePlaybackCredentials(cam, effectiveStreams);
     // Encrypt camera password with per-kiosk key if available (stronger
     // isolation — compromised SD only exposes this kiosk's cameras). Falls
     // back to shared cluster_key for kiosks that paired before per-kiosk
@@ -595,7 +664,8 @@ export async function generateBundle(
       capabilities: viewer ? [] : cam.capabilities,
       enabled: cam.enabled,
       last_seen_at: cam.last_seen_at,
-      simple_vms_managed: operateCameraIds.has(cam.id),
+      simple_vms_managed: !!vms || operateCameraIds.has(cam.id),
+      simple_vms_http_url: vms ? (vms.use_local_address ? vms.local_http_address : vms.external_http_address) : null,
       recording_config: viewer ? {} : cam.recording_config_json,
       type: cam.type,
       onvif_host: viewer ? null : cam.onvif_host,
@@ -639,7 +709,10 @@ export async function generateBundle(
   // older kiosk builds keep working unchanged. New builds should read
   // `displays`.
   const primary = bundleDisplays[0]!;
+  const catalogMetadata = await kioskCatalogMetadata(repo, bundleCameras, bundleDisplays, [...vmsCameras.values()].map(c => c.source_id));
   const bundle: KioskBundle = {
+    catalog_metadata: catalogMetadata,
+    trusted_cas: trustedCaPolicy(await repo.listActiveTrustedCas()),
     kiosk_id: kioskId,
     kiosk_name: kiosk.name,
     tenant_slug: "default",
@@ -662,7 +735,7 @@ export async function generateBundle(
       port: kiosk.operator_console_port,
       tools: viewer ? [] : parseOperatorTools(kiosk.operator_tools_json),
       simple_vms: {
-        enabled: !viewer && kiosk.simple_vms_enabled,
+        enabled: !viewer && [...vmsCameras.values()].some(source => source.use_local_address ? !!source.local_http_address : !!source.external_http_address),
         storage_path: viewer ? null : kiosk.simple_vms_storage_path,
         settings: viewer ? {} : parseJsonObject(kiosk.simple_vms_settings_json),
       },
@@ -731,8 +804,8 @@ function stripDisplayKioskPrefix(displayName: string, kioskName: string): string
   return displayName.startsWith(prefix) ? displayName.slice(prefix.length) : displayName;
 }
 
-function stableSecretFingerprint(context: string, plaintext: string): string {
-  return `secret:${createHash("sha256").update(context).update("\0").update(plaintext).digest("hex")}`;
+function stableSecretFingerprint(key: Buffer, context: string, plaintext: string): string {
+  return `secret:${createHmac("sha256", key).update(context).update("\0").update(plaintext).digest("hex")}`;
 }
 
 function stableBundleForVersion(value: unknown, encryptedValues: Map<string, string>): unknown {

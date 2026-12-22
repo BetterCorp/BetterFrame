@@ -1,4 +1,4 @@
-cage
+sway
 seatd
 plymouth
 plymouth-themes
@@ -23,3 +23,4 @@ kmod
 dosfstools
 nftables
 sudo
+python3

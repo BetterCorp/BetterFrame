@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes } from "node:crypto";
 import { PgAdapter } from "../src/shared/db/pg-adapter.js";
-import { initDb } from "../src/shared/db/init.js";
+import { createTenantSchema, initDb } from "../src/shared/db/init.js";
 import { prepareDemo, demoTenant, enrollDemo, cleanupDemo, demoAvailable, demoTenantHidden, visibleTenants } from "../src/shared/demo.js";
 import { initiatePairing, confirmPairing, claimPairing } from "../src/shared/pairing.js";
 
@@ -120,6 +120,32 @@ test("demo enrollment, display defaults and bounded tenant-only cleanup", { skip
     assert.ok(await demoTenant(repo));
     await repo.deleteTenant(tenant.id);
     assert.equal(await demoAvailable(repo, true), false);
+
+    await assert.rejects(prepareDemo(repo, true, "missing"), /existing active tenant/);
+    const target = await repo.createTenant({ name: "Android demo", slug: "android_demo" });
+    await createTenantSchema(repo.adapter, target.slug, log);
+    const inTarget = <T>(callback: () => Promise<T>) => repo.adapter.withSearchPath(target.schema_name, callback);
+    const website = await inTarget(() => repo.createLayout({ name: "Website" }));
+    await inTarget(() => repo.createLayout({ name: "Digital Signage" }));
+    await assert.rejects(prepareDemo(repo, true, target.slug), /startup layout/);
+    assert.equal(await demoTenant(repo), null);
+    assert.equal((await prepareDemo(repo, true, target.slug, "Website"))?.id, target.id);
+    assert.equal(await demoAvailable(repo, true, target.slug), true);
+    assert.equal(await demoAvailable(repo, true, "somewhere-else"), false);
+    assert.equal(await demoTenantHidden(repo, false, target), true);
+    await assert.rejects(prepareDemo(repo, true, "somewhere-else"), /different demo tenant/);
+    const custom = await initiate();
+    await enrollDemo(repo, auth as never, secrets as never, true, custom.code, custom.pollingSecret, target.slug);
+    const customClaim = await claimPairing(repo, custom.code, secrets as never, undefined, custom.pollingSecret);
+    await inTarget(async () => {
+      const display = (await repo.listDisplaysForKiosk(customClaim.kioskId!))[0]!;
+      assert.equal(display.active_layout_id, website.id);
+      assert.equal((await repo.listLayoutsForDisplay(display.id)).length, 2);
+      await repo.createLayout({ name: "New demo layout" });
+      const later = await repo.createDisplayForKiosk(customClaim.kioskId!, { name: "New output" });
+      assert.equal(later.active_layout_id, website.id);
+      assert.equal((await repo.listLayoutsForDisplay(later.id)).length, 3);
+    });
   } finally {
     await opened.close();
     await admin.exec(`DROP DATABASE "${name}" WITH (FORCE)`);

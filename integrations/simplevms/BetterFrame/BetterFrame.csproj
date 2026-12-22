@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BetterFrame.Tests" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="$(SimpleVmsSource)/src/Shared.Models/Shared.Models.csproj" />
+    <ProjectReference Include="$(SimpleVmsSource)/src/plugins/format/Fmp4/Fmp4.csproj" />
+  </ItemGroup>
+  <Target Name="RequireSimpleVmsSource" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(SimpleVmsSource)' == ''" Text="Build with -p:SimpleVmsSource=/absolute/path/to/simple-vms" />
+    <Error Condition="'$(SimpleVmsSource)' != '' And !Exists('$(SimpleVmsSource)/src/Shared.Models/IPluginPairing.cs')" Text="Apply integrations/simplevms/host-pairing/browser-pairing.patch to the extended SimpleVMS host before building the plugin." />
+  </Target>
+</Project>

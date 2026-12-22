@@ -196,7 +196,7 @@ pub fn render_plan(
                         });
                         camera_count += 1;
                     } else {
-                        output.message = Some("No compatible H.264 RTSP stream".into());
+                        output.message = Some("No compatible H.264 or H.265 RTSP stream".into());
                     }
                 } else {
                     output.message = Some("Camera is unavailable or no longer assigned".into());
@@ -416,7 +416,7 @@ fn pick_stream(camera: &BundleCamera, expanded: bool, selector: Option<&str>) ->
             s.encoding.as_deref().is_none_or(|e| {
                 matches!(
                     e.to_ascii_lowercase().replace(['.', '-'], "").as_str(),
-                    "h264" | "avc" | "avc1"
+                    "h264" | "avc" | "avc1" | "h265" | "hevc" | "hvc1" | "hev1"
                 )
             }) && valid_rtsp(&s.rtsp_uri)
         })
@@ -434,7 +434,7 @@ fn pick_stream(camera: &BundleCamera, expanded: bool, selector: Option<&str>) ->
         .find(|s| s.role == preferred)
         .or_else(|| compatible.first())
         .map(|s| s.rtsp_uri.clone())
-        // A raw RTSP source has no SDP codec metadata; playback verifies H.264.
+        // A raw RTSP source has no SDP codec metadata; playback verifies the codec.
         .or_else(|| {
             if camera.streams.is_empty() {
                 camera.rtsp_url.clone().filter(|u| valid_rtsp(u))
@@ -710,13 +710,35 @@ mod tests {
         );
     }
     #[test]
-    fn h265_main_falls_back_to_h264_and_h265_only_is_visible_error() {
+    fn mixed_avc_and_hevc_streams_follow_the_same_main_and_sub_preferences() {
         let mut f = fixture();
-        f["cameras"][0]["streams"][0]["encoding"] = json!("H265");
-        let p = plan(f.clone(), None, Some("10"));
-        assert_eq!(p.cells[0].camera.as_ref().unwrap().uri, "rtsp://camera/sub");
+        f["cameras"][0]["streams"][0]["encoding"] = json!("H.265");
+        let grid = plan(f.clone(), None, None);
+        assert_eq!(
+            grid.cells[0].camera.as_ref().unwrap().uri,
+            "rtsp://camera/sub"
+        );
+
+        let fullscreen = plan(f.clone(), None, Some("10"));
+        let camera = fullscreen.cells[0].camera.as_ref().unwrap();
+        assert_eq!(camera.uri, "rtsp://camera/main");
+        assert_eq!(camera.fallback_uri.as_deref(), Some("rtsp://camera/sub"));
+
         f["cameras"][0]["streams"][1]["encoding"] = json!("HEVC");
-        f["cameras"][0]["rtsp_url"] = json!("rtsp://camera/unsafe-fallback");
+        let hevc_only = plan(f, None, None);
+        assert_eq!(
+            hevc_only.cells[0].camera.as_ref().unwrap().uri,
+            "rtsp://camera/sub"
+        );
+    }
+
+    #[test]
+    fn unsupported_camera_profiles_and_non_rtsp_urls_are_rejected() {
+        let mut f = fixture();
+        f["cameras"][0]["streams"][0]["encoding"] = json!("VP8");
+        f["cameras"][0]["streams"][1]["encoding"] = json!("HEVC");
+        f["cameras"][0]["streams"][1]["rtsp_uri"] = json!("https://camera/sub");
+        f["cameras"][0]["rtsp_url"] = json!("rtsp://camera/raw");
         assert_eq!(plan(f, None, None).cells[0].kind, "placeholder");
     }
     #[test]

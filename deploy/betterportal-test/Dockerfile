@@ -5,12 +5,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 ADD --checksum=sha256:@SOURCE_SHA256@ https://codeload.github.com/BetterCorp/BetterFrame/tar.gz/@COMMIT@ /tmp/source.tar.gz
 RUN tar -xzf /tmp/source.tar.gz --strip-components=1 -C /build
 RUN npm ci --include=dev --workspace=server && npm run build && npm prune --omit=dev --workspace=server
-RUN node --input-type=module -e "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url); await require('argon2').hash('native-build-test');"
+RUN node --input-type=module -e "import {createRequire} from 'node:module'; const require=createRequire('/build/server/package.json'); await require('argon2').hash('native-build-test');"
 
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends gettext-base ffmpeg ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /home/bsb
 COPY --from=builder /build/node_modules ./node_modules
+COPY --from=builder /build/server/node_modules ./server/node_modules
 COPY --from=builder /build/server/package.json ./server/package.json
 COPY --from=builder /build/server/bsb-plugin.json ./server/bsb-plugin.json
 COPY --from=builder /build/server/lib ./server/lib

@@ -154,6 +154,7 @@ export interface Entity {
   /** True for entities auto-created by camera sync, cloud cams, AbleSign. Read-only in UI. */
   managed: boolean;
   input_options_json: Record<string, unknown>;
+  web_permissions_json?: Partial<import("./web-permissions.js").WebPermissions>;
   /** Entity-owned authentication, never overridden by a layout block. */
   smart_url_json?: import("../schemas/wire/smart-url.js").SmartUrlConfig | null;
   created_at: string;
@@ -215,6 +216,8 @@ export interface SetupState {
 }
 
 export interface Display {
+  native_name?: string | null;
+  is_available: boolean | null;
   id: string;
   name: string;
   index: number; // unique
@@ -274,7 +277,7 @@ export interface Camera {
 export interface CameraDevice {
   id: string;
   name: string;
-  type: "onvif";
+  type: "onvif" | "simplevms";
   host: string;
   port: number;
   username: string | null;
@@ -324,6 +327,7 @@ export interface LayoutRegion {
 }
 
 export interface Layout {
+  simple_vms_source_id?: string | null;
   local_short_key?: string;
   id: string;
   name: string;

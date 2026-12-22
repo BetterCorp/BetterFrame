@@ -109,6 +109,11 @@ export const PUBLIC_MIGRATIONS: readonly string[] = [
     deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE INDEX deleted_kiosk_keys_prefix ON public.deleted_kiosk_keys(key_prefix)`,
+  `ALTER TABLE public.iobox_pairing_claims ADD COLUMN IF NOT EXISTS authorized_at TIMESTAMPTZ`,
+  // Preserve already paired devices while requiring physical authorization for pending claims.
+  `UPDATE public.iobox_pairing_claims c SET authorized_at = now()
+    FROM public.iobox_serials s
+    WHERE c.serial = s.serial AND s.paired_iobox_id IS NOT NULL AND c.authorized_at IS NULL`,
 ];
 
 /**

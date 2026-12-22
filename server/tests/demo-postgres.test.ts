@@ -18,7 +18,7 @@ test("demo enrollment, display defaults and bounded tenant-only cleanup", { skip
   const testUrl = new URL(url!); testUrl.pathname = `/${name}`;
   const opened = await initDb({ url: testUrl.toString(), host: "", port: 5432, user: "", password: "", database: name, poolMax: 6 }, log);
   const repo = opened.repo;
-  const initiate = () => initiatePairing(repo, { proposedName: "Demo kiosk", hardwareModel: null, capabilities: [], codeTtlSeconds: 600, secureClaim: true });
+  const initiate = () => initiatePairing(repo, { proposedName: "Demo kiosk", hardwareModel: null, capabilities: [], codeTtlSeconds: 600 });
   try {
     assert.equal(await prepareDemo(repo, false), null);
     assert.equal(await demoTenant(repo), null);

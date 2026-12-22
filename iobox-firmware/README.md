@@ -86,11 +86,10 @@ replace hardware secure boot, encrypted NVS, or device-level rollback controls.
 
 ### Pairing durability and OTA format
 
-A 256-bit device secret is saved in NVS **before** announcing. Its hash binds
-server-side claim retries; the secret is never logged. This binds the first
-accepted announcement, rather than proving factory provenance. Enroll on a
-controlled network; deployments needing protection against initial serial
-impersonation must pre-register per-device manufacturing credentials. The returned identity is
+A 256-bit device secret is saved in NVS **before** announcing. Before enrollment,
+firmware displays the serial and secret on USB serial for physical operator
+registration. Keep that output private. The server requires the registered secret
+for announcements and claims; its hash binds claim retries. The returned identity is
 stored as one versioned NVS value and read back before use/ACK. A reboot or lost
 claim response reuses the same secret. ACK retries survive reboot and the server
 removes the encrypted retry envelope after ACK. Existing two-key identities are
@@ -109,6 +108,22 @@ The existing server import signs firmware; release downloads alone are not a
 substitute for signed metadata from that import.
 
 ## Implemented Contract
+
+For first enrollment, connect to the device's USB serial console and read its
+serial number and provisioning secret while it is unpaired. Register both in
+the BetterFrame admin ioBOX Serials page. The server binds the secret to that
+serial before accepting announce or claim requests. Keep the console private;
+the secret is printed only while the device is unpaired. Previously registered
+unpaired serials without a bound secret must be registered again with the
+physical device's secret before they can pair. Paired legacy devices retain
+their existing keys; replacement requires an operator reset.
+
+An administrator can correct a mistyped secret by registering the same serial
+again before the device is paired.
+
+Upgrade all server instances together: an older instance still accepts
+unapproved first-enrollment claims, and rolling back to that version restores
+the old enrollment behavior.
 
 - AP provisioning portal at `http://192.168.4.1/`.
 - Serial/model hint announce to `/api/iobox/announce`.

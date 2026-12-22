@@ -7,6 +7,7 @@
 #   If no URL given, auto-discovers via localhost → betterframe.local → frame.betterportal.cloud
 #
 set -euo pipefail
+umask 077
 
 STATE_DIR="${HOME}/.betterframe-kiosk"
 KEY_FILE="${STATE_DIR}/kiosk.key"
@@ -69,6 +70,8 @@ pair_with_server() {
 
   local code
   code=$(echo "$resp" | jq -r '.code')
+  local polling_secret
+  polling_secret=$(echo "$resp" | jq -er '.polling_secret') || return 1
   local expires
   expires=$(echo "$resp" | jq -r '.expires_at')
 
@@ -91,17 +94,22 @@ pair_with_server() {
     local http_code
     http_code=$(curl -s -w "%{http_code}" -o "$tmpfile" -X POST "${server}/api/pair/claim" \
       -H "Content-Type: application/json" \
-      -d "{\"code\":\"${code}\"}" 2>/dev/null || echo "000")
+      -d "{\"code\":\"${code}\",\"polling_secret\":\"${polling_secret}\"}" 2>/dev/null || echo "000")
 
-    if [[ "$http_code" == "200" ]]; then
+    if [[ "$http_code" == "200" && "$(jq -r '.status' "$tmpfile")" == "claimed" ]]; then
       local kiosk_key
-      kiosk_key=$(jq -r '.kiosk_key' "$tmpfile")
+      kiosk_key=$(jq -er '.kiosk_key' "$tmpfile")
       local kiosk_name
       kiosk_name=$(jq -r '.kiosk_name' "$tmpfile")
 
       echo "$kiosk_key" > "$KEY_FILE"
       chmod 600 "$KEY_FILE"
       rm -f "$tmpfile"
+      curl -sf --max-time 10 -X POST "${server}/api/pair/ack" \
+        -H "Authorization: Bearer ${kiosk_key}" \
+        -H "Content-Type: application/json" \
+        -d "{\"code\":\"${code}\",\"polling_secret\":\"${polling_secret}\"}" \
+        >/dev/null || true
 
       echo "Paired as: ${kiosk_name}"
       return

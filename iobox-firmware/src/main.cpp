@@ -628,6 +628,8 @@ void announceOrClaim() {
     }
     provisioningSecret = nextSecret;
   }
+  // Physical USB serial access supplies the secret for administrator registration.
+  Serial.printf("ioBOX serial: %s\nProvisioning secret: %s\n", serialNumber.c_str(), provisioningSecret.c_str());
   JsonDocument body, response;
   body["serial"] = serialNumber;
   body["provisioning_secret"] = provisioningSecret;

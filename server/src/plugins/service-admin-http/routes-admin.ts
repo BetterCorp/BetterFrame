@@ -19,6 +19,7 @@ import { type H3, assertBodySize, readBody, getRouterParam, getRequestHeader } f
 import { debugHtmlPage, htmlPage } from "./html-response.js";
 import type { AdminDeps } from "./index.js";
 import { confirmPairing } from "../../shared/pairing.js";
+import { registerIoBoxProvisioning } from "../../shared/iobox-pairing.js";
 import { CLUSTER_SECRET_CONTEXT } from "../../shared/secrets.js";
 import { getCoordinator } from "../../shared/coordinator-registry.js";
 import {
@@ -861,10 +862,14 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
     const user = event.context.user!;
     const body = (await readBody<Record<string, string>>(event)) ?? {};
     try {
-      await deps.repo.registerIoBoxSerial({
-        serial: formValue(body.serial).trim(),
-        model_id: formValue(body.model_id).trim(),
-        notes: formValue(body.notes).trim() || null,
+      await deps.repo.transact(async () => {
+        const serial = formValue(body.serial).trim();
+        await deps.repo.registerIoBoxSerial({
+          serial,
+          model_id: formValue(body.model_id).trim(),
+          notes: formValue(body.notes).trim() || null,
+        });
+        await registerIoBoxProvisioning(deps.repo, serial, formValue(body.provisioning_secret).trim());
       });
     } catch (err) {
       const [serials, models] = await Promise.all([

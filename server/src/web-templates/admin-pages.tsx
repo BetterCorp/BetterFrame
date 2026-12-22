@@ -223,6 +223,7 @@ export function IoBoxSerialsPage(props: { user: string; serials: IoBoxSerial[]; 
         <form method="post" action="/admin/iobox/serials" class="card">
           <h3 style="margin-top:0">Register Serial</h3>
           <div class="form-group"><label>Serial</label><input name="serial" class="form-input" required /></div>
+          <div class="form-group"><label>Device provisioning secret (USB serial console)</label><input name="provisioning_secret" type="password" class="form-input" minlength="64" maxlength="64" required autocomplete="off" /></div>
           <div class="form-group"><label>Model</label><select name="model_id" class="form-input" required>{props.models.map((m) => <option value={m.id}>{m.name}</option>)}</select></div>
           <div class="form-group"><label>Notes</label><input name="notes" class="form-input" /></div>
           <button class="btn btn-primary" type="submit">Register</button>

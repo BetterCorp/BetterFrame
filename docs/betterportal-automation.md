@@ -109,7 +109,11 @@ rather than silently omitting its data.
 
 ## Database upgrade and rollback
 
-Core master migrations remain unchanged (13 public, 180 tenant at this update).
+Core master migrations remain unchanged (15 public, 180 tenant at this update).
+Canonical public14/15 pairing authorization is recognized by its typed column and
+contiguous ledger, with no stranded BP ownership tables. Historical BP public14
+is identified separately by its bindings table; ambiguous or damaged histories
+remain rejected.
 BP extensions use `public.bp_schema_migrations` with stable IDs. Complete historical
 BP public-14 and tenant-166/170 fingerprints are reconciled under the startup advisory
 lock and outer transaction. Their original numbered records and full timestamp

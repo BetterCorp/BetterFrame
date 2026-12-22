@@ -45,13 +45,12 @@ export interface PairingInitiateInput {
   /** True iff kiosk runs our pre-built Pi image with the apply-config helper. */
   managedImage?: boolean;
   codeTtlSeconds: number;
-  secureClaim?: boolean;
 }
 
 export interface PairingInitiateResult {
   code: string;
   expiresAt: string;
-  pollingSecret?: string;
+  pollingSecret: string;
   expiresInSeconds: number;
 }
 
@@ -69,7 +68,7 @@ export async function initiatePairing(
 
   const expiresAt = new Date(Date.now() + input.codeTtlSeconds * 1000).toISOString();
 
-  const pollingSecret = input.secureClaim ? randomBytes(32).toString("base64url") : undefined;
+  const pollingSecret = randomBytes(32).toString("base64url");
   await repo.createPairingCode({
     code,
     kiosk_proposed_name: input.proposedName,
@@ -77,7 +76,7 @@ export async function initiatePairing(
     kiosk_firmware_target: input.firmwareTarget ?? null,
     kiosk_capabilities: input.capabilities,
     expires_at: expiresAt,
-    extras: { managed_image: input.managedImage === true, ...(pollingSecret ? { polling_secret_hash: secretHash(pollingSecret) } : {}) },
+    extras: { managed_image: input.managedImage === true, polling_secret_hash: secretHash(pollingSecret) },
   });
 
   return { code, expiresAt, pollingSecret, expiresInSeconds: input.codeTtlSeconds };
@@ -104,7 +103,7 @@ export async function claimPairing(
   const pc = await repo.getPairingCode(code);
   if (!pc) return { status: "expired" };
   const extras = pc.extras as Record<string, unknown>;
-  if (extras["polling_secret_hash"] && !matchesSecret(pollingSecret, extras["polling_secret_hash"])) {
+  if (!matchesSecret(pollingSecret, extras["polling_secret_hash"])) {
     return { status: "failed" };
   }
   if (extras["acknowledged_at"]) return { status: "acknowledged" };
@@ -184,6 +183,9 @@ export async function confirmPairing(
   return repo.adapter.withSearchPath(input.tenant?.schemaName ?? "public", () => repo.transact(async () => {
     const pc = await repo.getPairingCode(input.code, true);
     if (!pc) throw new Error("pairing code not found");
+    if (typeof pc.extras["polling_secret_hash"] !== "string" || !/^[a-f0-9]{64}$/i.test(pc.extras["polling_secret_hash"])) {
+      throw new Error("pairing session requires a newer client");
+    }
     if (pc.consumed_at) {
       // Retry only the same operation in the same tenant. Never leak another
       // tenant's claimed kiosk through an operator's repeated submission.
@@ -328,6 +330,8 @@ export async function acknowledgePairing(
     if (!pc || pc.consumed_by_kiosk_id !== kioskId || (pc.extras["tenant_schema"] ?? "public") !== schemaName) {
       throw new Error("pairing session does not belong to device");
     }
+    // The verified kiosk key and consumed device ID authorize legacy acknowledgements.
+    // Code-only credential claims remain rejected above.
     if (pc.extras["polling_secret_hash"] && !matchesSecret(pollingSecret, pc.extras["polling_secret_hash"])) {
       throw new Error("invalid pairing session secret");
     }

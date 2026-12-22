@@ -1,4 +1,5 @@
 import type { DbAdapter } from "./db-adapter.js";
+import { PUBLIC_MIGRATIONS } from "./migrations-pg.js";
 import { automationMigrationSql } from "../bp-automation.js";
 import { OWNED_RESOURCE_TABLES } from "./resource-ownership.js";
 
@@ -118,9 +119,39 @@ export async function initializeBpMigrations(db: DbAdapter): Promise<void> {
   if (await applied(db, "public_global", "tenant-bindings.v1")) return;
   const rows = await versions(db, "public_global");
   const exists = await table(db, "public", "bp_tenant_bindings");
-  if (!exists && rows.some((n) => n > 13)) unsupported("public_global");
+  if (!exists && rows.some((n) => n > 13)) {
+    // Canonical public14 adds pairing authorization; historical BP public14
+    // created bindings instead. Identify the former positively before trusting
+    // its overlapping version, and reject any stranded BP ownership artifacts.
+    const canonicalAuthorization = await db.get(
+      `SELECT 1 FROM information_schema.columns
+       WHERE table_schema='public' AND table_name='iobox_pairing_claims'
+         AND column_name='authorized_at' AND data_type='timestamp with time zone'
+         AND is_nullable='YES'`,
+    );
+    const strandedOwnership = await db.get(
+      `SELECT 1 FROM information_schema.tables
+       WHERE table_name IN ('bp_resource_owners','bp_owner_bootstraps') LIMIT 1`,
+    );
+    const strandedHistory = await db.get(
+      "SELECT 1 FROM public.bp_legacy_migration_history LIMIT 1",
+    );
+    const last = rows.at(-1)!;
+    if (
+      !contiguous(rows, last) ||
+      last > PUBLIC_MIGRATIONS.length ||
+      !canonicalAuthorization ||
+      strandedOwnership ||
+      strandedHistory
+    )
+      unsupported("public_global");
+  }
   if (exists) {
     if (!contiguous(rows, 14)) unsupported("public_global");
+    if (
+      (await columns(db, "public", "iobox_pairing_claims")).includes("authorized_at")
+    )
+      unsupported("public_global");
     const names = await columns(db, "public", "bp_tenant_bindings");
     if (
       names.join(",") !==

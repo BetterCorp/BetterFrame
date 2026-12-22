@@ -59,11 +59,15 @@ async function fixture(
     await admin.close();
   }
 }
-async function historical(db: PgAdapter, version: 166 | 170 | 180) {
+async function historical(
+  db: PgAdapter,
+  version: 166 | 170 | 180,
+  publicVersion = PUBLIC_MIGRATIONS.length,
+) {
   await db.exec(
     `CREATE TABLE public.schema_migrations(schema_name TEXT NOT NULL,version INTEGER NOT NULL,applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),PRIMARY KEY(schema_name,version))`,
   );
-  const publicSql = version === 180 ? PUBLIC_MIGRATIONS : frozen.public;
+  const publicSql = version === 180 ? PUBLIC_MIGRATIONS.slice(0, publicVersion) : frozen.public;
   for (let i = 0; i < publicSql.length; i++) {
     await db.exec(publicSql[i]!);
     await db.run(
@@ -123,18 +127,31 @@ async function historical(db: PgAdapter, version: 166 | 170 | 180) {
         );
     });
 }
-for (const version of [166, 170, 180] as const)
+for (const { version, publicVersion } of [
+  { version: 166, publicVersion: 14 },
+  { version: 170, publicVersion: 14 },
+  { version: 180, publicVersion: 13 },
+  { version: 180, publicVersion: 14 },
+  { version: 180, publicVersion: PUBLIC_MIGRATIONS.length },
+] as const)
   test(
-    `frozen ${version} database upgrades atomically to canonical master plus independent BP migrations`,
+    `frozen tenant${version}/public${publicVersion} database upgrades atomically to canonical master plus independent BP migrations`,
     { skip: !pg },
     () =>
       fixture(async (db, config) => {
-        await historical(db, version);
-        const opens = await Promise.all([
+        await historical(db, version, publicVersion);
+        // Await both initializers even on failure: dropping the fixture while a
+        // sibling is still running masks the original error with a disconnect.
+        const results = await Promise.allSettled([
           initDb(config, log),
           initDb(config, log),
         ]);
+        const opens = results.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : [],
+        );
         try {
+          for (const result of results)
+            if (result.status === "rejected") throw result.reason;
           for (const schema of ["public", "tenant_fixture"])
             await db.withSearchPath(schema, async () => {
               assert.equal(
@@ -227,9 +244,71 @@ for (const version of [166, 170, 180] as const)
       }),
   );
 for (const drift of [
+  "missing-marker",
+  "wrong-marker-type",
+  "stranded-ownership",
+  "stranded-history",
+  "ledger-gap",
+  "future-ledger",
+] as const)
+  test(
+    `canonical public history refuses ${drift} before installing BP`,
+    { skip: !pg },
+    () =>
+      fixture(async (db, config) => {
+        await historical(db, 180);
+        if (drift === "missing-marker")
+          await db.exec(
+            "ALTER TABLE public.iobox_pairing_claims DROP COLUMN authorized_at",
+          );
+        if (drift === "wrong-marker-type")
+          await db.exec(
+            "ALTER TABLE public.iobox_pairing_claims ALTER COLUMN authorized_at TYPE TEXT USING authorized_at::text",
+          );
+        if (drift === "stranded-ownership")
+          await db.exec("CREATE TABLE tenant_fixture.bp_resource_owners(id TEXT)");
+        if (drift === "stranded-history")
+          await db.exec(`CREATE TABLE public.bp_legacy_migration_history (
+            schema_name TEXT NOT NULL, source_lineage TEXT NOT NULL, version INTEGER NOT NULL,
+            applied_at TIMESTAMPTZ NOT NULL, archived_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY(schema_name,source_lineage,version));
+            INSERT INTO public.bp_legacy_migration_history(schema_name,source_lineage,version,applied_at)
+            VALUES('public_global','bp-public-14',14,now())`);
+        if (drift === "ledger-gap")
+          await db.exec(
+            "DELETE FROM public.schema_migrations WHERE schema_name='public_global' AND version=14",
+          );
+        if (drift === "future-ledger")
+          await db.run(
+            "INSERT INTO public.schema_migrations(schema_name,version) VALUES('public_global',?)",
+            [PUBLIC_MIGRATIONS.length + 1],
+          );
+        const before = await db.all(
+          "SELECT * FROM public.schema_migrations ORDER BY schema_name,version",
+        );
+        await assert.rejects(
+          initDb(config, log),
+          /Unrecognized historical BP migration state/,
+        );
+        assert.deepEqual(
+          await db.all(
+            "SELECT * FROM public.schema_migrations ORDER BY schema_name,version",
+          ),
+          before,
+        );
+        assert.equal(
+          await db.get(
+            "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='bp_schema_migrations'",
+          ),
+          undefined,
+        );
+      }),
+  );
+for (const drift of [
   "partial-ledger",
   "trigger-disabled",
   "hybrid-core",
+  "hybrid-public",
   "missing-binding",
   "missing-ownership",
 ] as const)
@@ -249,6 +328,10 @@ for (const drift of [
           );
         if (drift === "hybrid-core")
           await db.exec("CREATE TABLE tenant_fixture.trusted_cas(id TEXT)");
+        if (drift === "hybrid-public")
+          await db.exec(
+            "ALTER TABLE public.iobox_pairing_claims ADD COLUMN authorized_at TIMESTAMPTZ",
+          );
         if (drift === "missing-binding")
           await db.exec("DROP TABLE public.bp_tenant_bindings");
         if (drift === "missing-ownership")

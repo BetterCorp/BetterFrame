@@ -7,6 +7,11 @@ import { matchesSecret, secretHash } from "./pairing.js";
 interface ClaimRow { provisioning_secret_hash: string; claim_encrypted: string | null; acknowledged_at: unknown; authorized_at: unknown }
 interface Tenant { id: string | null; slug: string; schema_name: string }
 
+function matchesProvisioningSecret(secret: string | undefined, hash: string): boolean {
+  // Legacy claims hashed the original text; new registrations hash lowercase hex.
+  return matchesSecret(secret, hash) || (secret !== undefined && matchesSecret(secret.toLowerCase(), hash));
+}
+
 // Registration binds the physically read device secret before any network claim.
 export async function registerIoBoxProvisioning(repo: Repository, serial: string, secret: string): Promise<void> {
   if (!/^[a-f0-9]{64}$/i.test(secret)) throw new Error("a 64-character device provisioning secret is required");
@@ -18,7 +23,7 @@ export async function registerIoBoxProvisioning(repo: Repository, serial: string
     if (!serialRow) throw new Error("unknown serial");
     const claim = await repo.adapter.get<ClaimRow>("SELECT * FROM public.iobox_pairing_claims WHERE serial = ?", [serial]);
     if (claim) {
-      if (claim.authorized_at && matchesSecret(normalizedSecret, claim.provisioning_secret_hash)) return;
+      if (claim.authorized_at && matchesProvisioningSecret(secret, claim.provisioning_secret_hash)) return;
       if (serialRow.paired_iobox_id || claim.claim_encrypted) throw new Error("serial already paired; operator reset required");
       await repo.adapter.run("UPDATE public.iobox_pairing_claims SET provisioning_secret_hash = ?, authorized_at = now() WHERE serial = ?", [secretHash(normalizedSecret), serial]);
     } else {
@@ -33,7 +38,7 @@ export async function bindIoBoxProvisioning(repo: Repository, serial: string, se
   await repo.transact(async () => {
     await repo.adapter.get("SELECT serial FROM public.iobox_serials WHERE serial = ? FOR UPDATE", [serial]);
     const claim = await repo.adapter.get<ClaimRow>("SELECT * FROM public.iobox_pairing_claims WHERE serial = ?", [serial]);
-    if (!claim?.authorized_at || !matchesSecret(secret?.toLowerCase(), claim.provisioning_secret_hash)) throw new Error("device provisioning is not authorized");
+    if (!claim?.authorized_at || !matchesProvisioningSecret(secret, claim.provisioning_secret_hash)) throw new Error("device provisioning is not authorized");
   });
 }
 
@@ -47,7 +52,7 @@ export async function claimIoBox(
     if (!registered) throw new Error("unknown serial");
     await bindIoBoxProvisioning(repo, input.serial, input.provisioning_secret);
     const claim = await repo.adapter.get<ClaimRow>("SELECT * FROM public.iobox_pairing_claims WHERE serial = ?", [input.serial]);
-    if (!claim?.authorized_at || !matchesSecret(input.provisioning_secret?.toLowerCase(), claim.provisioning_secret_hash)) throw new Error("invalid provisioning secret");
+    if (!claim?.authorized_at || !matchesProvisioningSecret(input.provisioning_secret, claim.provisioning_secret_hash)) throw new Error("invalid provisioning secret");
     if (registered.paired_iobox_id) {
       if (!claim?.claim_encrypted) throw new Error("serial already paired");
       const envelope = JSON.parse(secrets.decryptString(claim.claim_encrypted, "iobox-pairing-claim"));
@@ -85,7 +90,7 @@ export async function acknowledgeIoBox(repo: Repository, serial: string, deviceI
     await repo.adapter.get("SELECT serial FROM public.iobox_serials WHERE serial = ? FOR UPDATE", [serial]);
     const registered = await repo.getIoBoxSerial(serial);
     const claim = await repo.adapter.get<ClaimRow>("SELECT * FROM public.iobox_pairing_claims WHERE serial = ?", [serial]);
-    if (registered?.paired_iobox_id !== deviceId || registered?.paired_tenant_id !== tenantId || !claim || !matchesSecret(secret?.toLowerCase(), claim.provisioning_secret_hash)) {
+    if (registered?.paired_iobox_id !== deviceId || registered?.paired_tenant_id !== tenantId || !claim || !matchesProvisioningSecret(secret, claim.provisioning_secret_hash)) {
       throw new Error("invalid pairing acknowledgement");
     }
     await repo.adapter.run("UPDATE public.iobox_pairing_claims SET claim_encrypted = NULL, acknowledged_at = COALESCE(acknowledged_at, now()) WHERE serial = ?", [serial]);

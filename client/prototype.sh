@@ -105,7 +105,7 @@ pair_with_server() {
       echo "$kiosk_key" > "$KEY_FILE"
       chmod 600 "$KEY_FILE"
       rm -f "$tmpfile"
-      curl -sf -X POST "${server}/api/pair/ack" \
+      curl -sf --max-time 10 -X POST "${server}/api/pair/ack" \
         -H "Authorization: Bearer ${kiosk_key}" \
         -H "Content-Type: application/json" \
         -d "{\"code\":\"${code}\",\"polling_secret\":\"${polling_secret}\"}" \

@@ -50,7 +50,7 @@ import type { AuthApi } from "../../shared/auth.js";
 import type { SecretsApi } from "../../shared/secrets.js";
 import type { FirmwareChannel, OsUpdateRelease } from "../../shared/types.js";
 import {
-  PairInitiateBody, PairClaimBody, HeartbeatBody, EventBody, MachineTrustedCaBody,
+  PairInitiateBody, PairClaimBody, PairAckBody, HeartbeatBody, EventBody, MachineTrustedCaBody,
   FirmwareAppliedBody, OsAppliedBody, OsStatusBody,
   IoBoxAnnounceBody, IoBoxPairClaimBody, IoBoxHeartbeatBody, IoBoxEventBody,
   validateBody,
@@ -536,7 +536,7 @@ function registerPairingRoutes(
     const token = extractBearerToken(event);
     const kiosk = token ? await auth.verifyKioskKey(token) : null;
     if (!kiosk) throw createError({ statusCode: 401, statusMessage: "Invalid kiosk key" });
-    const body = validateBody(PairClaimBody, await readBody(event));
+    const body = validateBody(PairAckBody, await readBody(event));
     try {
       await acknowledgePairing(repo, body.code.trim().toUpperCase(), kiosk.id, kiosk.schema_name, body.polling_secret);
     } catch { throw createError({ statusCode: 409, statusMessage: "Invalid pairing acknowledgement" }); }

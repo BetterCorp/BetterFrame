@@ -25,6 +25,14 @@ export const PairClaimBody = av.object(
   { unknownKeys: "strip" },
 );
 
+export const PairAckBody = av.object(
+  {
+    code: av.string().minLength(1).maxLength(16),
+    polling_secret: av.optional(av.string().minLength(32).maxLength(128)),
+  },
+  { unknownKeys: "strip" },
+);
+
 const HeartbeatDisplay = av.object(
   {
     index: av.int().min(0).max(32).default(0),
@@ -156,10 +164,14 @@ export const OsStatusBody = av.object(
 
 // ---- ioBOX API --------------------------------------------------------------
 
+// Existing paired devices may hold a non-hex secret from the older enrollment flow.
+// New admin registration still requires a 64-character hexadecimal secret.
+const IoBoxProvisioningSecret = av.string().minLength(32).maxLength(128);
+
 export const IoBoxAnnounceBody = av.object(
   {
     serial: av.string().minLength(1).maxLength(128),
-    provisioning_secret: av.string().pattern("^[a-fA-F0-9]{64}$"),
+    provisioning_secret: IoBoxProvisioningSecret,
     firmware_version: av.string().maxLength(64).default(""),
     firmware_arch: av.string().maxLength(64).default("esp32s3"),
     hardware_variant_detected: av.string().maxLength(32).default(""),
@@ -171,7 +183,7 @@ export const IoBoxAnnounceBody = av.object(
 export const IoBoxPairClaimBody = av.object(
   {
     serial: av.string().minLength(1).maxLength(128),
-    provisioning_secret: av.string().pattern("^[a-fA-F0-9]{64}$"),
+    provisioning_secret: IoBoxProvisioningSecret,
     name: av.string().maxLength(128).default(""),
     assigned_display_id: av.optional(av.nullable(av.string().maxLength(128))).default(null),
   },

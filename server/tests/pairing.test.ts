@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { acknowledgePairing, claimPairing, confirmPairing, initiatePairing, secretHash } from "../src/shared/pairing.js";
+import { PairAckBody, PairClaimBody } from "../src/shared/api-schemas.js";
+
+test("legacy acknowledgement body may omit the secret while claims may not", () => {
+  assert.equal(PairAckBody.safeParse({ code: "ABCDEFGH" }).success, true);
+  assert.equal(PairClaimBody.safeParse({ code: "ABCDEFGH" }).success, false);
+  assert.equal(PairAckBody.safeParse({ code: "ABCDEFGH", polling_secret: "short" }).success, false);
+});
 
 test("new pairing sessions always bind claims to a polling secret", async () => {
   let saved: { extras: Record<string, unknown> } | undefined;

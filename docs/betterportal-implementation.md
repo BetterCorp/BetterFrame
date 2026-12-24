@@ -1,7 +1,7 @@
 # BetterPortal implementation and parallel testing
 
-Implementation in progress, updated 2026-12-24 against Frame master `463ad57` and released
-BP framework/plugin-bsb `12.0.0`, BSB `9.9.0` and AnyVali `1.2.0`. The legacy admin adapter remains available while
+Implementation in progress, updated 2026-12-25 against Frame master `463ad57` and released
+BP framework/plugin-bsb `12.1.0`, BSB `9.10.0` and AnyVali `1.2.0`. The legacy admin adapter remains available while
 native BP operations and renderers are tested. This is not yet a cutover-ready migration.
 
 ## Implemented
@@ -140,7 +140,7 @@ Node-RED compatibility mode and durable outbox. The stable-ID BP migration ledge
 supersedes the November reconciliation checkpoint described above; frozen real
 166/170 histories and current master have PostgreSQL regression coverage.
 
-BSB 9.9.0's restricted schema extraction uses the SDK's exact-version, SHA-256-pinned
+BSB 9.10.0's restricted schema extraction uses the SDK's exact-version, SHA-256-pinned
 config-schema artifact rather than executing SDK imports during extraction. The
 workspace uses npm's nested install strategy to keep that pinned package beside the
 service; directly imported build/browser tools are declared as direct dependencies.
@@ -153,6 +153,10 @@ and exposes the server package through BSB's standard discovery path.
 The four consumer dependencies are pinned exactly. The published BP provider's
 `bsb/config-schemas.json` SHA-256 is
 `d2ecf0cbc468665db7f516694fffe18cf507fffc2f98be0618b91797c15c9a49`.
+The object-schema artifact is unchanged from BP 12.0.0. Frame does not consume
+the framework’s `UuidV7Schema`, so it does not select `bsb.schemaFragments` or tighten
+existing installation/tenant mapping validators.
+
 Nested npm installation resolves a shared BSB and AnyVali runtime across Frame and
 the SDK. The restricted extractor uses that provider; AnyVali normalizes its
 `inner` wrapper spelling and the runtime's `schema` spelling to identical documents.
@@ -164,7 +168,7 @@ schemas derive no eligible paths. Installation IDs, tenant/resource mappings and
 protected BP tenant `userIsolationEnabled` are outside the preview allowlist.
 The tenant setting remains false by default.
 
-Synthetic checks against the published Vault `9.9.0` package exercise its actual
+Synthetic checks against the published Vault `9.10.0` package exercise its actual
 editor, encrypted draft, copy, publication and runtime resolution methods with an
 in-memory store. A version bump with unchanged eligible paths invalidates consent;
 stale review is refused. Copying over an approved target strips consent and its

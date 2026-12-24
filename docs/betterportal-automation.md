@@ -1,6 +1,6 @@
 # BetterPortal automation and optional Node-RED hosting
 
-This change targets BP framework/plugin-bsb **12.0.0**. Native SimpleVMS syncing,
+This change targets BP framework/plugin-bsb **12.1.0**. Native SimpleVMS syncing,
 pairing, reader grants and managed layouts come from current Frame master. No
 BP tenant, human user, role or permission is created by Frame.
 

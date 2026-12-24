@@ -27,8 +27,8 @@ const previewPaths = [
 
 test("BP schemas share Frame's BSB and AnyVali runtime instances", async () => {
   for (const [dependency, expected] of [
-    ["@betterportal/plugin-bsb", "12.0.0"], ["@betterportal/framework", "12.0.0"],
-    ["@bsb/base", "9.9.0"], ["anyvali", "1.2.0"],
+    ["@betterportal/plugin-bsb", "12.1.0"], ["@betterportal/framework", "12.1.0"],
+    ["@bsb/base", "9.10.0"], ["anyvali", "1.2.0"],
   ] as const) {
     const installed = JSON.parse(await readFile(findPackageJSON(dependency, import.meta.url)!, "utf8"));
     assert.equal(installed.version, expected, dependency);

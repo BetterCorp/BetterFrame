@@ -236,6 +236,25 @@ export function automationCellStreamMigrationSql(schema: string): string {
     FOR EACH ROW EXECUTE FUNCTION ${q}.capture_bp_activity('${fields}');`;
 }
 
+export function automationLayoutTimeoutMigrationSql(schema: string): string {
+  const q = quotedSchema(schema);
+  const fields = [...AUTOMATION_TABLES.layouts!, "idle_timeout_seconds", "cooling_timeout_seconds"].join(",");
+  return `DROP TRIGGER layouts_bp_activity ON ${q}.layouts;
+    CREATE TRIGGER layouts_bp_activity AFTER INSERT OR UPDATE OR DELETE ON ${q}.layouts
+    FOR EACH ROW EXECUTE FUNCTION ${q}.capture_bp_activity('${fields}');`;
+}
+
+export function automationEditableMetadataMigrationSql(schema: string): string {
+  const q = quotedSchema(schema);
+  const additions = { labels: ["description", "color"], kiosks: ["description"], entities: ["description"] };
+  return Object.entries(additions).map(([table, extra]) => {
+    const fields = [...AUTOMATION_TABLES[table]!, ...extra].join(",");
+    return `DROP TRIGGER ${table}_bp_activity ON ${q}."${table}";
+      CREATE TRIGGER ${table}_bp_activity AFTER INSERT OR UPDATE OR DELETE ON ${q}."${table}"
+      FOR EACH ROW EXECUTE FUNCTION ${q}.capture_bp_activity('${fields}');`;
+  }).join("\n");
+}
+
 export async function readActivities(db: DbAdapter, schema: string) {
   return db.withSearchPath(schema, async () => {
     // This is a recent snapshot, not a cursor: concurrent transactions may commit out of sequence.

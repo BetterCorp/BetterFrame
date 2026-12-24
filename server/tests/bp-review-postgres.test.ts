@@ -191,3 +191,92 @@ test("existing outbox installs migrate stream-only cell capture without replayin
     });
   }),
 );
+
+test("existing outbox installs migrate timeout-only layout capture transactionally", { skip: !url }, () =>
+  database(async ({ repo }, reopen) => {
+    const { bindExistingBpTenant } = await import("../src/shared/admin/bp-tenants.js");
+    const { AUTOMATION_TABLES, readActivities } = await import("../src/shared/bp-automation.js");
+    const tenant = await repo.createTenant({ name: "Timeouts", slug: "timeout-fixture" });
+    await createTenantSchema(repo.adapter, tenant.slug, log);
+    await bindExistingBpTenant(repo, "timeout-test", randomUUID(), tenant.id);
+    const db = repo.adapter;
+    await db.withSearchPath(tenant.schema_name, async () => {
+      await db.exec(`DROP TRIGGER layouts_bp_activity ON layouts;
+        CREATE TRIGGER layouts_bp_activity AFTER INSERT OR UPDATE OR DELETE ON layouts
+        FOR EACH ROW EXECUTE FUNCTION capture_bp_activity('${AUTOMATION_TABLES.layouts!.join(",")}');`);
+      await db.run("DELETE FROM public.bp_schema_migrations WHERE schema_name=? AND migration_id='automation-layout-timeouts.v1'", [tenant.schema_name]);
+      const layout = await repo.createLayout({ name: "Timeout layout" });
+      const before = (await readActivities(db, tenant.schema_name)).length;
+      await repo.updateLayout(layout.id, { idle_timeout_seconds: 30 });
+      await repo.updateLayout(layout.id, { cooling_timeout_seconds: 15 });
+      assert.equal((await readActivities(db, tenant.schema_name)).length, before);
+      await reopen();
+      assert.equal((await readActivities(db, tenant.schema_name)).length, before);
+      for (const patch of [{ idle_timeout_seconds: 0 }, { cooling_timeout_seconds: 20 }, { idle_timeout_seconds: null }]) {
+        const count = (await readActivities(db, tenant.schema_name)).length;
+        await repo.updateLayout(layout.id, patch);
+        const events = await readActivities(db, tenant.schema_name);
+        assert.equal(events.length, count + 1);
+        assert.equal(events[0]!.topic, "layouts.update");
+        assert.equal(events[0]!.resourceId, layout.id);
+        await repo.updateLayout(layout.id, patch);
+        assert.equal((await readActivities(db, tenant.schema_name)).length, events.length);
+      }
+      const count = (await readActivities(db, tenant.schema_name)).length;
+      await assert.rejects(db.transaction(async () => {
+        await repo.updateLayout(layout.id, { cooling_timeout_seconds: 99 });
+        throw Error("fixture rollback");
+      }), /fixture rollback/);
+      assert.equal((await readActivities(db, tenant.schema_name)).length, count);
+      await reopen();
+      assert.equal((await repo.getLayoutById(layout.id))!.idle_timeout_seconds, null);
+      assert.equal((await repo.getLayoutById(layout.id))!.cooling_timeout_seconds, 20);
+      assert.equal((await readActivities(db, tenant.schema_name)).length, count);
+    });
+  }),
+);
+
+test("existing outbox installs capture all other editable BP metadata after migration", { skip: !url }, () =>
+  database(async ({ repo }, reopen) => {
+    const { bindExistingBpTenant } = await import("../src/shared/admin/bp-tenants.js");
+    const { AUTOMATION_TABLES, readActivities } = await import("../src/shared/bp-automation.js");
+    const tenant = await repo.createTenant({ name: "Metadata", slug: "metadata-fixture" });
+    await createTenantSchema(repo.adapter, tenant.slug, log);
+    await bindExistingBpTenant(repo, "metadata-test", randomUUID(), tenant.id);
+    const db = repo.adapter;
+    await db.withSearchPath(tenant.schema_name, async () => {
+      for (const table of ["labels", "kiosks", "entities"])
+        await db.exec(`DROP TRIGGER ${table}_bp_activity ON "${table}";
+          CREATE TRIGGER ${table}_bp_activity AFTER INSERT OR UPDATE OR DELETE ON "${table}"
+          FOR EACH ROW EXECUTE FUNCTION capture_bp_activity('${AUTOMATION_TABLES[table]!.join(",")}');`);
+      await db.run("DELETE FROM public.bp_schema_migrations WHERE schema_name=? AND migration_id='automation-editable-metadata.v1'", [tenant.schema_name]);
+      const label = await repo.createLabel({ name: "Metadata label" });
+      const kiosk = await repo.createKiosk({ name: "Metadata kiosk", key_hash: "fixture", key_prefix: "fixture" });
+      const entity = await repo.createEntity({ name: "Metadata entity", type: "html", html_content: "fixture" });
+      const before = (await readActivities(db, tenant.schema_name)).length;
+      await repo.updateLabel(label.id, { color: "#123456" });
+      await repo.updateKiosk(kiosk.id, { description: "before" });
+      await repo.updateEntity(entity.id, { description: "before" });
+      assert.equal((await readActivities(db, tenant.schema_name)).length, before);
+      await reopen();
+      assert.equal((await readActivities(db, tenant.schema_name)).length, before);
+      for (const [table, id, patch, update] of [
+        ["labels", label.id, { color: "#abcdef" }, () => repo.updateLabel(label.id, { color: "#abcdef" })],
+        ["labels", label.id, { description: "after" }, () => repo.updateLabel(label.id, { description: "after" })],
+        ["kiosks", kiosk.id, { description: "after" }, () => repo.updateKiosk(kiosk.id, { description: "after" })],
+        ["entities", entity.id, { description: "after" }, () => repo.updateEntity(entity.id, { description: "after" })],
+      ] as const) {
+        const count = (await readActivities(db, tenant.schema_name)).length;
+        await update();
+        const events = await readActivities(db, tenant.schema_name);
+        assert.equal(events.length, count + 1);
+        assert.equal(events[0]!.topic, `${table}.update`);
+        assert.equal(events[0]!.resourceId, id);
+        assert.deepEqual(events[0]!.details, {}, `metadata values stay out of payload: ${Object.keys(patch)}`);
+        await update();
+        assert.equal((await readActivities(db, tenant.schema_name)).length, events.length);
+      }
+      await reopen();
+    });
+  }),
+);

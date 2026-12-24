@@ -177,8 +177,10 @@ operator acceptance. Frame does not implement a replacement consent system.
 The review fixes also preserve nullable layout idle timeouts through JSON and form
 edits, mirror reassigned entity content into legacy cell columns, and queue BP bundle
 reloads until the outer PostgreSQL transaction commits. The separate stable-ID
-`automation-cell-stream.v1` migration adds stream-selector capture to existing
-outbox installations without replaying rows or changing the core migration ledger.
+`automation-cell-stream.v1`, `automation-layout-timeouts.v1` and
+`automation-editable-metadata.v1` migrations add stream-selector, layout-timeout
+and editable label/kiosk/entity metadata capture to existing outbox installations without
+replaying rows or changing the core migration ledger.
 
 ## Remaining before full parity and cutover
 

@@ -1,6 +1,6 @@
 # BetterPortal automation and optional Node-RED hosting
 
-This change targets BP framework/plugin-bsb **11.3.0**. Native SimpleVMS syncing,
+This change targets BP framework/plugin-bsb **12.0.0**. Native SimpleVMS syncing,
 pairing, reader grants and managed layouts come from current Frame master. No
 BP tenant, human user, role or permission is created by Frame.
 
@@ -132,7 +132,7 @@ capacity measurements remain pre-cutover gates.
 
 ## BP contract limits and follow-up
 
-BP 11.3 enforces each protected operation's own view grant in addition to authored
+BP 12.0 enforces each protected operation's own view grant in addition to authored
 prerequisites. Refresh app mounts and role grants through BP after syncing this
 manifest; Frame does not grant route access merely because a token has `admin`.
 
@@ -145,7 +145,7 @@ Frame-local binding must retract already queued SDK deliveries. Until then use
 BP-managed ownerless targets and disable those BP targets during suspension.
 
 Frame uses the SDK's current request-scope resolver and `ownsServiceBinding` for SSE
-policy checks. In BP 11.3, `ctx.serviceId` is the plugin ID rather than the concrete
+policy checks. In BP 12.0, `ctx.serviceId` is the plugin ID rather than the concrete
 installation ID, and the compatibility `getPortalConfig()` projection omits
 `webhooksEnabled`. BP's webhook runtime still enforces the raw scoped flag; Frame
 checks the raw resolved tenant for SSE. BP should preserve the automation flags in

@@ -32,7 +32,7 @@ export default createHandler(
         await repo.updateLabel(id, body);
         await bpAudit(deps, ctx, "frame.labels.update", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Update successful.", returnPath: "/labels" };
     }),
 );

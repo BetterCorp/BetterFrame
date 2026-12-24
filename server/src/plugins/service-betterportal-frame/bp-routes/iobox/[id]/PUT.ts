@@ -31,7 +31,7 @@ export default createHandler(
         await repo.updateIoBox(id, body);
         await bpAudit(deps, ctx, "frame.iobox.update", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Update successful.", returnPath: "/iobox" };
     }),
 );

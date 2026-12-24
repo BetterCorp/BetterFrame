@@ -51,7 +51,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.settings.schedule.update", "schedule");
         return { id: "schedule", returnPath: "/settings" };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

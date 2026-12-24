@@ -37,7 +37,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.cloud.accounts.sync", params.id);
         return { id: params.id, returnPath: "/cloud-accounts" };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

@@ -58,7 +58,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.layouts.cells.create", cell.id);
         return { id: cell.id, returnPath: "/layouts/" + encodeURIComponent(params.id) + "/cells" };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

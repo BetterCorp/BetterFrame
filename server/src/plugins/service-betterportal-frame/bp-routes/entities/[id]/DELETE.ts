@@ -30,7 +30,7 @@ export default createHandler(
         await repo.deleteEntity(id);
         await bpAudit(deps, ctx, "frame.entities.delete", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Delete successful.", returnPath: "/entities" };
     }),
 );

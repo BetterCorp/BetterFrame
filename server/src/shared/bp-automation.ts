@@ -227,6 +227,15 @@ function activity(row: Record<string, unknown>): Activity {
   });
 }
 
+// A separate migration updates installations that already applied the original outbox DDL.
+export function automationCellStreamMigrationSql(schema: string): string {
+  const q = quotedSchema(schema);
+  const fields = [...AUTOMATION_TABLES.layout_cells!, "stream_selector"].join(",");
+  return `DROP TRIGGER layout_cells_bp_activity ON ${q}.layout_cells;
+    CREATE TRIGGER layout_cells_bp_activity AFTER INSERT OR UPDATE OR DELETE ON ${q}.layout_cells
+    FOR EACH ROW EXECUTE FUNCTION ${q}.capture_bp_activity('${fields}');`;
+}
+
 export async function readActivities(db: DbAdapter, schema: string) {
   return db.withSearchPath(schema, async () => {
     // This is a recent snapshot, not a cursor: concurrent transactions may commit out of sequence.

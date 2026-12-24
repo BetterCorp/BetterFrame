@@ -46,7 +46,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.settings.display.defaults.update", "display-defaults");
         return { id: "display-defaults", returnPath: "/settings" };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

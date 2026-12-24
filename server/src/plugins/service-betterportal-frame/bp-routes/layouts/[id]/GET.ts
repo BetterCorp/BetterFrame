@@ -17,7 +17,7 @@ export const ResponseSchema = av.object({
   description: av.string(),
   priority: av.string(),
   cooling_timeout_seconds: av.int(),
-  idle_timeout_seconds: av.int(),
+  idle_timeout_seconds: av.nullable(av.int()),
 });
 export default createHandler({ params: ParamsSchema, response: ResponseSchema }, (ctx) =>
   ctx.plugin.withTenant(ctx, async ({ repo }) => {
@@ -30,7 +30,7 @@ export default createHandler({ params: ParamsSchema, response: ResponseSchema },
       description: item.description ?? "",
       priority: item.priority,
       cooling_timeout_seconds: item.cooling_timeout_seconds ?? 0,
-      idle_timeout_seconds: item.idle_timeout_seconds ?? 0,
+      idle_timeout_seconds: item.idle_timeout_seconds,
     };
   }),
 );

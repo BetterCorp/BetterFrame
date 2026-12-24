@@ -37,8 +37,8 @@
     "schemaPackages": [
       {
         "package": "@betterportal/plugin-bsb",
-        "version": "11.3.0",
-        "sha256": "269b9506a498937c0ad2ccd041e835be29001d84647ca29affa49f91191d9fbc",
+        "version": "12.0.0",
+        "sha256": "d2ecf0cbc468665db7f516694fffe18cf507fffc2f98be0618b91797c15c9a49",
         "schemas": [
           "BetterPortalConfigSchema"
         ]
@@ -46,10 +46,10 @@
     ]
   },
   "dependencies": {
-    "@betterportal/framework": "11.3.0",
-    "@betterportal/plugin-bsb": "11.3.0",
-    "@bsb/base": "^9.7.4",
-    "anyvali": "^1.1.6",
+    "@betterportal/framework": "12.0.0",
+    "@betterportal/plugin-bsb": "12.0.0",
+    "@bsb/base": "9.9.0",
+    "anyvali": "1.2.0",
     "argon2": "^0.44.0",
     "h3": "^2.0.1-rc.22",
     "handlebars": "^4.7.10",

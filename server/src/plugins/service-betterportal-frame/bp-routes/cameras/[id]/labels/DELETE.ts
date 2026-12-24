@@ -32,7 +32,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.cameras.labels.delete", params.id);
         return { id: params.id, returnPath: "/cameras/" + encodeURIComponent(params.id) };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

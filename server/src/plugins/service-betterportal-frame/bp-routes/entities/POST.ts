@@ -36,7 +36,7 @@ export default createHandler({ request: RequestSchema, response: ResponseSchema 
       await bpAudit(deps, ctx, "frame.entities.create", result);
       return result;
     });
-    getCoordinator().notifyBundleChanged();
+    repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
     return { ok: true as const, id, message: "Created successfully.", returnPath: "/entities" };
   }),
 );

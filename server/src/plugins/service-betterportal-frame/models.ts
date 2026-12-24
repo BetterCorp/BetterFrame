@@ -18,3 +18,9 @@ export const ActionSchema = av.object({
   returnPath: av.string(),
 });
 export const IdSchema = av.object({ id: av.string().minLength(1).maxLength(128) });
+
+// Empty form input restores inheritance; JSON callers can send null explicitly.
+export const LayoutIdleTimeoutSchema = av.union([
+  av.literal(""),
+  av.nullable(av.int().min(0).coerce()),
+]);

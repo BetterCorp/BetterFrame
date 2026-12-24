@@ -32,7 +32,7 @@ export default createHandler(
         await repo.updateKiosk(id, body);
         await bpAudit(deps, ctx, "frame.kiosks.update", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Update successful.", returnPath: "/kiosks" };
     }),
 );

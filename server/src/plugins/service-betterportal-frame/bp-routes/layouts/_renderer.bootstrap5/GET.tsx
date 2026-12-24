@@ -40,7 +40,7 @@ export function render(data: Infer<typeof ListSchema>, ctx: ViewRenderContext): 
             </label>
             <label class="form-label d-block">
               Idle timeout (seconds)
-              <input class="form-control" name="idle_timeout_seconds" type="number" value="0" />
+              <input class="form-control" name="idle_timeout_seconds" type="number" min="0" placeholder="Inherit display timeout" value="" />
             </label>
             <button class="btn btn-primary" type="submit">
               Create

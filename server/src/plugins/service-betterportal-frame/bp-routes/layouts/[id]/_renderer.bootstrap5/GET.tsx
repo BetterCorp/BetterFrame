@@ -50,12 +50,14 @@ export function render(data: Infer<typeof ResponseSchema>, ctx: ViewRenderContex
             />
           </label>
           <label class="form-label d-block">
-            Idle timeout (seconds)
+            Idle timeout (seconds; blank inherits display)
             <input
               class="form-control"
               name="idle_timeout_seconds"
               type="number"
-              value={String(data.idle_timeout_seconds)}
+              min="0"
+              placeholder="Inherit display timeout"
+              value={data.idle_timeout_seconds == null ? "" : String(data.idle_timeout_seconds)}
             />
           </label>
           <button type="submit" class="btn btn-primary ms-2">

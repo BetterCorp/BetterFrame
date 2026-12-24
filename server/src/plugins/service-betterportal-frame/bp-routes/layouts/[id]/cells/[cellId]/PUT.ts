@@ -21,7 +21,7 @@ export const RequestSchema = av.object({
   col: av.int().min(0).max(63).coerce(),
   row_span: av.int().min(1).max(32).coerce().default(1),
   col_span: av.int().min(1).max(32).coerce().default(1),
-  entity_id: av.string().maxLength(128).default(""),
+  entity_id: av.optional(av.string().maxLength(128)),
   fit: av.enum_(["cover", "contain", "fill"] as const).default("cover"),
   stream_selector: av.enum_(["auto", "main", "sub"] as const).default("auto"),
 });
@@ -53,11 +53,14 @@ export default createHandler(
         const cell = await repo.getLayoutCellById(params.cellId);
         if (!cell || cell.layout_id !== params.id)
           throw createError({ statusCode: 404, statusMessage: "Cell not found" });
-        await repo.updateLayoutCell(cell.id, { ...body, entity_id: body.entity_id || null });
+        const { entity_id, ...patch } = body;
+        if (entity_id !== undefined)
+          await repo.assignCellEntity(cell.id, entity_id || null);
+        await repo.updateLayoutCell(cell.id, patch);
         await bpAudit(deps, ctx, "frame.layouts.cells.update", cell.id);
         return { id: cell.id, returnPath: "/layouts/" + encodeURIComponent(params.id) + "/cells" };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

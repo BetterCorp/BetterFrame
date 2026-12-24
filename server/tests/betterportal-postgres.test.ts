@@ -1,3 +1,4 @@
+import { getCoordinator, setCoordinator } from "../src/shared/coordinator-registry.js";
 import {
   withBpUserAccess,
   assignExistingBpResources,
@@ -368,6 +369,10 @@ test(
         ]),
       ),
     } as never);
+    const originalCoordinator = getCoordinator();
+    let notifications = 0;
+    let rejectAfterHandler = false;
+    setCoordinator({ ...originalCoordinator, notifyBundleChanged: () => { notifications++; } });
     let provisionCalls = 0;
     const plugin = {
       withTenant: async <T>(
@@ -388,7 +393,13 @@ test(
           identity,
           tenant,
           isolateUsers,
-          fn,
+          async (deps) => {
+            const before = notifications;
+            const result = await fn(deps);
+            assert.equal(notifications, before, "reload waits for the outer BP transaction commit");
+            if (rejectAfterHandler) throw Error("injected outer transaction failure");
+            return result;
+          },
         );
       },
     };
@@ -470,12 +481,59 @@ test(
       assert.equal(native.status, 200, await native.clone().text());
       const result = (await native.json()) as { id: string };
       assert.ok(result.id);
-      const write = (path: string, body: unknown, method = "POST") =>
-        request(path, token({ roles: ["writer"] }), {
+      const write = async (path: string, body: unknown, method = "POST") => {
+        const before = notifications;
+        const response = await request(path, token({ roles: ["writer"] }), {
           method,
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
         });
+        if (response.ok)
+          assert.equal(notifications, before + 1, "successful mutations notify after commit");
+        return response;
+      };
+      const local = await ensureBpTenant(handle.repo, "http-bp", ctx);
+      const inTenant = <T>(fn: () => Promise<T>) => handle.repo.adapter.withSearchPath(local.schema_name, fn);
+      const readLayout = async () => (await (await request(`/layouts/${result.id}`, token({ roles: ["writer"] }))).json()) as { idle_timeout_seconds: number | null };
+      assert.equal((await readLayout()).idle_timeout_seconds, null);
+      const layoutHtml = await request(`/layouts/${result.id}`, token({ roles: ["writer"] }), { headers: { accept: "text/html" } });
+      assert.match(await layoutHtml.text(), /name="idle_timeout_seconds"[^>]*value=""/);
+      for (const [value, expected] of [["", null], ["0", 0], ["45", 45], ["", null]] as const) {
+        const saved = await request(`/layouts/${result.id}`, token({ roles: ["writer"] }), {
+          method: "PUT", headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ name: "Renamed", idle_timeout_seconds: value }),
+        });
+        assert.equal(saved.status, 200, await saved.clone().text());
+        assert.equal((await readLayout()).idle_timeout_seconds, expected);
+      }
+      assert.equal((await write(`/layouts/${result.id}`, { idle_timeout_seconds: 45 }, "PUT")).status, 200);
+      assert.equal((await write(`/layouts/${result.id}`, { name: "Only name" }, "PUT")).status, 200);
+      assert.equal((await readLayout()).idle_timeout_seconds, 45, "omission preserves an explicit timeout");
+      assert.equal((await write(`/layouts/${result.id}`, { name: "HTTP created", idle_timeout_seconds: null }, "PUT")).status, 200);
+      assert.equal((await readLayout()).idle_timeout_seconds, null);
+      for (const [value, expected, form] of [["", null, true], [null, null, false], [0, 0, false]] as const) {
+        const created = form
+          ? await request("/layouts", token({ roles: ["writer"] }), {
+            method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ name: "Timeout fixture", idle_timeout_seconds: String(value) }),
+          })
+          : await write("/layouts", { name: "Timeout fixture", idle_timeout_seconds: value });
+        assert.equal(created.status, 200, await created.clone().text());
+        const id = ((await created.json()) as { id: string }).id;
+        assert.equal((await inTenant(() => handle.repo.getLayoutById(id)))!.idle_timeout_seconds, expected);
+        const cloned = await write(`/layouts/${id}/clone`, {});
+        assert.equal(cloned.status, 200, await cloned.clone().text());
+        const clonedId = ((await cloned.json()) as { id: string }).id;
+        assert.equal((await inTenant(() => handle.repo.getLayoutById(clonedId)))!.idle_timeout_seconds, expected);
+        assert.equal((await write(`/layouts/${clonedId}`, {}, "DELETE")).status, 200);
+        assert.equal((await write(`/layouts/${id}`, {}, "DELETE")).status, 200);
+      }
+      const beforeRollback = notifications;
+      rejectAfterHandler = true;
+      assert.equal((await write("/layouts", { name: "Outer rollback" })).status, 500);
+      rejectAfterHandler = false;
+      assert.equal(notifications, beforeRollback, "outer rollback discards scheduled reloads");
+      assert.equal(await inTenant(() => handle.repo.adapter.get("SELECT 1 FROM layouts WHERE name='Outer rollback'")), undefined);
       const cell = await write(`/layouts/${result.id}/cells`, {
         row: 0,
         col: 0,
@@ -510,6 +568,49 @@ test(
         ).status,
         200,
       );
+      const sourceEntities = await inTenant(async () => {
+        const cameraA = await handle.repo.createCamera({ name: "First", type: "rtsp", rtsp_url: "rtsp://synthetic/a" });
+        const cameraB = await handle.repo.createCamera({ name: "Second", type: "rtsp", rtsp_url: "rtsp://synthetic/b" });
+        const entityA = (await handle.repo.getEntityForCamera(cameraA.id))!;
+        const entityB = (await handle.repo.getEntityForCamera(cameraB.id))!;
+        const html = await handle.repo.createEntity({ name: "HTML", type: "html", html_content: "<p>Fixture</p>" });
+        return { cameraA, cameraB, entityA, entityB, html };
+      });
+      for (const [entity, camera, type, html] of [
+        [sourceEntities.entityA.id, sourceEntities.cameraA.id, "camera", null],
+        [sourceEntities.entityB.id, sourceEntities.cameraB.id, "camera", null],
+        [sourceEntities.html.id, null, "html", "<p>Fixture</p>"],
+        ["", null, "none", null],
+      ] as const) {
+        const saved = await write(`/layouts/${result.id}/cells/${createdCell.id}`, { row: 1, col: 1, entity_id: entity }, "PUT");
+        assert.equal(saved.status, 200, await saved.clone().text());
+        const stored = await inTenant(() => handle.repo.getLayoutCellById(createdCell.id));
+        assert.equal(stored!.entity_id, entity || null);
+        assert.equal(stored!.camera_id, camera);
+        assert.equal(stored!.content_type, type);
+        assert.equal(stored!.html_content, html);
+        assert.equal(stored!.web_url, null);
+        assert.equal((await write(`/layouts/${result.id}/cells/${createdCell.id}`, {
+          row: 2, col: 2,
+        }, "PUT")).status, 200);
+        const moved = await inTenant(() => handle.repo.getLayoutCellById(createdCell.id));
+        assert.equal(moved!.entity_id, stored!.entity_id, "position-only edits preserve the entity");
+        assert.equal(moved!.camera_id, stored!.camera_id);
+        assert.equal(moved!.html_content, stored!.html_content);
+        assert.equal(moved!.content_type, stored!.content_type);
+        assert.equal((await write(`/layouts/${result.id}/cells/${createdCell.id}`, {
+          row: 2, col: 2, entity_id: "missing-fixture-entity",
+        }, "PUT")).status, 404);
+        const bundledCameras = await inTenant(() => handle.repo.camerasForLayoutIds([result.id]));
+        assert.deepEqual(bundledCameras.map(camera => camera.id), camera ? [camera] : []);
+      }
+      await inTenant(() => handle.repo.updateLayoutCell(createdCell.id, {
+        content_type: "web", web_url: "https://synthetic.example/legacy",
+      }));
+      assert.equal((await write(`/layouts/${result.id}/cells/${createdCell.id}`, { row: 3, col: 3 }, "PUT")).status, 200);
+      const legacyCell = await inTenant(() => handle.repo.getLayoutCellById(createdCell.id));
+      assert.equal(legacyCell!.content_type, "web");
+      assert.equal(legacyCell!.web_url, "https://synthetic.example/legacy");
       assert.equal(
         (
           await write(
@@ -688,6 +789,12 @@ test(
         ).status,
         404,
       );
+      const bobCellResponse = await asUser(bob, `/layouts/${bobLayout.id}/cells`, { row: 0, col: 0 });
+      assert.equal(bobCellResponse.status, 200);
+      const bobCellId = ((await bobCellResponse.json()) as { id: string }).id;
+      assert.equal((await asUser(bob, `/layouts/${bobLayout.id}/cells/${bobCellId}`, {
+        row: 0, col: 0, entity_id: aliceEntityId,
+      }, "PUT")).status, 404, "entity reassignment cannot cross user ownership");
       isolateUsers = false;
       assert.equal(
         (await request(`/layouts/${result.id}`, bob)).status,
@@ -707,6 +814,7 @@ test(
       isolateUsers = true;
       assert.equal((await request(`/layouts/${result.id}`, bob)).status, 404);
     } finally {
+      setCoordinator(originalCoordinator);
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));
       await handle.close();

@@ -356,6 +356,11 @@ export async function withBpUserAccess<T>(
           await references(body, ["layouts", body.layout_id]);
           return call(name, args);
         }
+        if (name === "assignCellEntity") {
+          const cell = await checkCell(String(args[0]));
+          await references({ entity_id: args[1] }, ["layouts", cell.layout_id]);
+          return call(name, args);
+        }
         if (name === "updateLayoutCell" || name === "deleteLayoutCell") {
           const cell = await checkCell(String(args[0]));
           await references(args[1], ["layouts", cell.layout_id]);

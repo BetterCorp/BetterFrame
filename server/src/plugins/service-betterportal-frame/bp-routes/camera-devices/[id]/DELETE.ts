@@ -30,7 +30,7 @@ export default createHandler(
         await repo.deleteCameraDevice(id);
         await bpAudit(deps, ctx, "frame.camera.devices.delete", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Delete successful.", returnPath: "/camera-devices" };
     }),
 );

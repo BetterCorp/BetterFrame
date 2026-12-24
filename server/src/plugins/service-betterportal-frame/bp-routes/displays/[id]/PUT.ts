@@ -33,7 +33,7 @@ export default createHandler(
         await repo.updateDisplay(id, body);
         await bpAudit(deps, ctx, "frame.displays.update", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Update successful.", returnPath: "/displays" };
     }),
 );

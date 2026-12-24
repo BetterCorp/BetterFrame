@@ -58,7 +58,7 @@ export default createHandler(
           returnPath: "/kiosks/" + encodeURIComponent(result.kioskId),
         };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

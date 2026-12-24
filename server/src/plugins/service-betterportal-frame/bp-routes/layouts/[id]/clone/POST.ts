@@ -32,7 +32,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.layouts.clone", layout.id);
         return { id: layout.id, returnPath: "/layouts/" + encodeURIComponent(layout.id) };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

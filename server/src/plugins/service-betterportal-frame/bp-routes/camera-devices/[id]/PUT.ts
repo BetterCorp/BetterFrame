@@ -34,7 +34,7 @@ export default createHandler(
         await repo.updateCameraDevice(id, body);
         await bpAudit(deps, ctx, "frame.camera.devices.update", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Update successful.", returnPath: "/camera-devices" };
     }),
 );

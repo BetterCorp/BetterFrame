@@ -38,7 +38,7 @@ export default createHandler(
         await repo.updateEntity(id, body);
         await bpAudit(deps, ctx, "frame.entities.update", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Update successful.", returnPath: "/entities" };
     }),
 );

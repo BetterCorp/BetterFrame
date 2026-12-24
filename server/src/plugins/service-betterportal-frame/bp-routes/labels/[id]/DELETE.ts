@@ -28,7 +28,7 @@ export default createHandler(
         await repo.deleteLabel(id);
         await bpAudit(deps, ctx, "frame.labels.delete", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Delete successful.", returnPath: "/labels" };
     }),
 );

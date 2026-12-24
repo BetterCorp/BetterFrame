@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { H3 } from "h3";
 import { registerAdminRoutes } from "../src/plugins/service-admin-http/routes-admin.js";
 import { encryptCameraCredential } from "../src/shared/admin/camera-credentials.js";
@@ -150,3 +150,44 @@ test(
 );
 
 // Historical upgrades use frozen pre-migration DDL in bp-automation-postgres.test.ts.
+
+test("existing outbox installs migrate stream-only cell capture without replaying rows", { skip: !url }, () =>
+  database(async ({ repo }, reopen) => {
+    const { bindExistingBpTenant } = await import("../src/shared/admin/bp-tenants.js");
+    const { AUTOMATION_TABLES, readActivities } = await import("../src/shared/bp-automation.js");
+    const tenant = await repo.createTenant({ name: "Streams", slug: "stream-fixture" });
+    await createTenantSchema(repo.adapter, tenant.slug, log);
+    await bindExistingBpTenant(repo, "stream-test", randomUUID(), tenant.id);
+    const db = repo.adapter;
+    await db.withSearchPath(tenant.schema_name, async () => {
+      // Freeze the original v1 trigger arguments and remove only the new step receipt.
+      await db.exec(`DROP TRIGGER layout_cells_bp_activity ON layout_cells;
+        CREATE TRIGGER layout_cells_bp_activity AFTER INSERT OR UPDATE OR DELETE ON layout_cells
+        FOR EACH ROW EXECUTE FUNCTION capture_bp_activity('${AUTOMATION_TABLES.layout_cells!.join(",")}');`);
+      await db.run("DELETE FROM public.bp_schema_migrations WHERE schema_name=? AND migration_id='automation-cell-stream.v1'", [tenant.schema_name]);
+      const layout = await repo.createLayout({ name: "Stream layout" });
+      const cell = await repo.createLayoutCell({ layout_id: layout.id, row: 0, col: 0 });
+      const before = (await readActivities(db, tenant.schema_name)).length;
+      await repo.updateLayoutCell(cell.id, { stream_selector: "main" });
+      assert.equal((await readActivities(db, tenant.schema_name)).length, before, "fixture reproduces v1's omitted stream-only event");
+      await reopen();
+      assert.equal((await readActivities(db, tenant.schema_name)).length, before, "migration doesn't replay old rows");
+      await repo.updateLayoutCell(cell.id, { stream_selector: "sub" });
+      const events = await readActivities(db, tenant.schema_name);
+      assert.equal(events.length, before + 1);
+      assert.equal(events[0]!.topic, "layout_cells.update");
+      assert.equal(events[0]!.resourceId, cell.id);
+      await repo.updateLayoutCell(cell.id, { stream_selector: "sub" });
+      assert.equal((await readActivities(db, tenant.schema_name)).length, events.length, "no event for an unchanged selector");
+      await assert.rejects(db.transaction(async () => {
+        await repo.updateLayoutCell(cell.id, { stream_selector: "main" });
+        throw Error("fixture rollback");
+      }), /fixture rollback/);
+      assert.equal((await readActivities(db, tenant.schema_name)).length, events.length);
+      await reopen();
+      assert.equal((await repo.getLayoutCellById(cell.id))!.stream_selector, "sub");
+      assert.equal((await readActivities(db, tenant.schema_name)).length, events.length);
+      assert.equal(Number((await db.get<{ count: number }>("SELECT count(*) FROM public.bp_schema_migrations WHERE schema_name=? AND migration_id='automation-cell-stream.v1'", [tenant.schema_name]))!.count), 1);
+    });
+  }),
+);

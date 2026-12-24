@@ -35,7 +35,7 @@ export default createHandler(
         await bpAudit(deps, ctx, "frame.kiosks.labels.post", params.id);
         return { id: params.id, returnPath: "/kiosks/" + encodeURIComponent(params.id) };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

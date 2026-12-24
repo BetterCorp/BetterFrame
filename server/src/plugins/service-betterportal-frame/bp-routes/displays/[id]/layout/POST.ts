@@ -29,7 +29,7 @@ export default createHandler(
         await switchLayout(deps, ctx, params.id, body.layout_id);
         return { id: params.id, returnPath: "/displays/" + encodeURIComponent(params.id) };
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return {
         ok: true as const,
         id: result.id,

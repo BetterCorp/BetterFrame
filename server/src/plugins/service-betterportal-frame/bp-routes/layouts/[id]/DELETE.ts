@@ -28,7 +28,7 @@ export default createHandler(
         await repo.deleteLayout(id);
         await bpAudit(deps, ctx, "frame.layouts.delete", id);
       });
-      getCoordinator().notifyBundleChanged();
+      repo.adapter.afterCommit!(() => getCoordinator().notifyBundleChanged());
       return { ok: true as const, id, message: "Delete successful.", returnPath: "/layouts" };
     }),
 );

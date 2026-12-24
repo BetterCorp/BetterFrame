@@ -180,7 +180,10 @@ reloads until the outer PostgreSQL transaction commits. The separate stable-ID
 `automation-cell-stream.v1`, `automation-layout-timeouts.v1` and
 `automation-editable-metadata.v1` migrations add stream-selector, layout-timeout
 and editable label/kiosk/entity metadata capture to existing outbox installations without
-replaying rows or changing the core migration ledger.
+replaying rows or changing the core migration ledger. The separate
+`automation-relationships.v1` step refreshes parent resources for display layout
+assignments and camera/device/kiosk/layout label joins, including legacy/raw SQL
+writers, without serializing relationship values.
 
 ## Remaining before full parity and cutover
 

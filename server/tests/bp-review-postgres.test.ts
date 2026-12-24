@@ -280,3 +280,103 @@ test("existing outbox installs capture all other editable BP metadata after migr
     });
   }),
 );
+
+test("relationship upgrades capture parent refreshes, reparenting, cascades and tenant guards", { skip: !url }, () =>
+  database(async ({ repo }, reopen) => {
+    const { bindExistingBpTenant } = await import("../src/shared/admin/bp-tenants.js");
+    const { AUTOMATION_RELATIONSHIPS, readActivities } = await import("../src/shared/bp-automation.js");
+    const tenant = await repo.createTenant({ name: "Relationships", slug: "relationship-fixture" });
+    await createTenantSchema(repo.adapter, tenant.slug, log);
+    await bindExistingBpTenant(repo, "relationship-test", randomUUID(), tenant.id);
+    const db = repo.adapter;
+    await db.withSearchPath(tenant.schema_name, async () => {
+      for (const table of Object.keys(AUTOMATION_RELATIONSHIPS))
+        await db.exec(`DROP TRIGGER ${table}_bp_relation_activity ON "${table}"`);
+      await db.exec("DROP FUNCTION capture_bp_relationship_activity()");
+      await db.run("DELETE FROM public.bp_schema_migrations WHERE schema_name=? AND migration_id='automation-relationships.v1'", [tenant.schema_name]);
+      const kioskA = await repo.createKiosk({ name: "Join kiosk A", key_hash: "fixture-a", key_prefix: "fixture-a" });
+      const kioskB = await repo.createKiosk({ name: "Join kiosk B", key_hash: "fixture-b", key_prefix: "fixture-b" });
+      const displayA = await repo.createDisplayForKiosk(kioskA.id, { name: "Join screen A", skipTenantDefaults: true });
+      const displayB = await repo.createDisplayForKiosk(kioskB.id, { name: "Join screen B", skipTenantDefaults: true });
+      const layoutA = await repo.createLayout({ name: "Join layout A" });
+      const layoutB = await repo.createLayout({ name: "Join layout B" });
+      const cameraA = await repo.createCamera({ name: "Join camera A", type: "rtsp", rtsp_url: "rtsp://synthetic/a" });
+      const cameraB = await repo.createCamera({ name: "Join camera B", type: "rtsp", rtsp_url: "rtsp://synthetic/b" });
+      const deviceA = await repo.createCameraDevice({ name: "Join device A", host: "device-a.test", port: 80 });
+      const deviceB = await repo.createCameraDevice({ name: "Join device B", host: "device-b.test", port: 80 });
+      const label = await repo.createLabel({ name: "Join label" });
+      const cases = [
+        { table: "display_layouts", parent: "displays", key: "display_id", other: "layout_id", a: displayA.id, b: displayB.id, related: layoutA.id },
+        { table: "camera_labels", parent: "cameras", key: "camera_id", other: "label_id", a: cameraA.id, b: cameraB.id, related: label.id },
+        { table: "device_labels", parent: "camera_devices", key: "device_id", other: "label_id", a: deviceA.id, b: deviceB.id, related: label.id },
+        { table: "kiosk_labels", parent: "kiosks", key: "kiosk_id", other: "label_id", a: kioskA.id, b: kioskB.id, related: label.id },
+        { table: "layout_labels", parent: "layouts", key: "layout_id", other: "label_id", a: layoutA.id, b: layoutB.id, related: label.id },
+      ];
+      const insert = (c: typeof cases[number], parent = c.a) => db.run(
+        `INSERT INTO ${c.table}(${c.key},${c.other}${c.table === "kiosk_labels" ? ",role" : ""}) VALUES(?,?${c.table === "kiosk_labels" ? ",'consume'" : ""}) ON CONFLICT DO NOTHING`,
+        [parent, c.related],
+      );
+      const remove = (c: typeof cases[number], parent = c.a) => db.run(`DELETE FROM ${c.table} WHERE ${c.key}=? AND ${c.other}=?`, [parent, c.related]);
+      const events = () => readActivities(db, tenant.schema_name);
+      const before = (await events()).length;
+      for (const c of cases) await insert(c);
+      assert.equal((await events()).length, before, "old schema has no relationship signal");
+      await reopen();
+      assert.equal((await events()).length, before, "no relationship replay during migration");
+      for (const c of cases) {
+        let count = (await events()).length;
+        await remove(c);
+        assert.equal((await events()).length, count + 1);
+        let activity = (await events())[0]!;
+        assert.equal(activity.topic, `${c.parent}.update`);
+        assert.equal(activity.resourceId, c.a);
+        assert.deepEqual(activity.details, {});
+        count++;
+        await remove(c); assert.equal((await events()).length, count);
+        await insert(c); count++;
+        assert.equal((await events()).length, count);
+        await insert(c); assert.equal((await events()).length, count, "duplicate attach is silent");
+        await db.run(`UPDATE ${c.table} SET ${c.key}=? WHERE ${c.key}=? AND ${c.other}=?`, [c.b, c.a, c.related]);
+        const changed = (await events()).slice(0, 2);
+        assert.equal((await events()).length, count + 2);
+        assert.deepEqual(changed.map(event => event.resourceId).sort(), [c.a, c.b].sort());
+        assert.ok(changed.every(event => event.topic === `${c.parent}.update` && event.operation === "update" && Object.keys(event.details).length === 0));
+        count += 2;
+        await db.run(`UPDATE ${c.table} SET ${c.key}=${c.key} WHERE ${c.key}=?`, [c.b]);
+        assert.equal((await events()).length, count);
+        await assert.rejects(db.transaction(async () => { await remove(c, c.b); throw Error("fixture rollback"); }), /fixture rollback/);
+        assert.equal((await events()).length, count);
+      }
+      let count = (await events()).length;
+      await db.run("UPDATE kiosk_labels SET role='operate' WHERE kiosk_id=?", [kioskB.id]);
+      assert.equal((await events()).length, count + 1, "role-only changes refresh kiosk config");
+      count = (await events()).length;
+      await db.run("DELETE FROM displays WHERE id=?", [displayB.id]);
+      assert.ok((await events()).slice(0, (await events()).length - count).every(event => !(event.resourceType === "displays" && event.operation === "update")), "cascade skips deleted parent");
+      await repo.attachLayoutToDisplay(displayA.id, layoutB.id);
+      count = (await events()).length;
+      await db.run("DELETE FROM layouts WHERE id=?", [layoutB.id]);
+      const cascade = (await events()).slice(0, (await events()).length - count);
+      assert.equal(cascade.filter(event => event.resourceType === "displays" && event.resourceId === displayA.id && event.operation === "update").length, 1);
+      assert.ok(!cascade.some(event => event.resourceType === "layouts" && event.operation === "update"), "deleted layout is not refreshed by its label cascade");
+      count = (await events()).length;
+      await db.run("DELETE FROM labels WHERE id=?", [label.id]);
+      const labelCascade = (await events()).slice(0, (await events()).length - count);
+      for (const [table, id] of [["cameras", cameraB.id], ["camera_devices", deviceB.id], ["kiosks", kioskB.id]])
+        assert.ok(labelCascade.some(event => event.resourceType === table && event.resourceId === id && event.operation === "update"));
+      const peer = await repo.createTenant({ name: "Other relationship tenant", slug: "relationship-peer" });
+      await createTenantSchema(db, peer.slug, log);
+      await bindExistingBpTenant(repo, "relationship-test", randomUUID(), peer.id);
+      await db.run("UPDATE public.tenants SET is_active=false WHERE id=?", [tenant.id]);
+      count = (await events()).length;
+      await repo.attachLayoutToDisplay(displayA.id, layoutA.id);
+      assert.equal((await events()).length, count, "inactive tenant is silent");
+      await db.run("UPDATE public.tenants SET is_active=true WHERE id=?", [tenant.id]);
+      await db.run("DELETE FROM public.bp_tenant_bindings WHERE frame_tenant_id=?", [tenant.id]);
+      await repo.detachLayoutFromDisplay(displayA.id, layoutA.id);
+      assert.equal((await events()).length, count, "unbound tenant is silent");
+      await reopen();
+      assert.equal((await events()).length, count);
+    });
+  }),
+);

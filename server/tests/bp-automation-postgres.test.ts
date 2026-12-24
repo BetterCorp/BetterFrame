@@ -177,7 +177,7 @@ for (const { version, publicVersion } of [
                 "SELECT migration_id FROM public.bp_schema_migrations WHERE schema_name=?",
                 [schema],
               );
-              assert.equal(entries.length, 5);
+              assert.equal(entries.length, 6);
               assert.deepEqual(
                 (await db.get<{ smart_url_json: unknown }>(
                   "SELECT smart_url_json FROM entities WHERE id='existing-entity'",
@@ -579,7 +579,7 @@ test(
         [repaired],
       );
       assert.deepEqual(steps.map((step) => (step as { migration_id: string }).migration_id), [
-        "automation-cell-stream.v1", "automation-editable-metadata.v1", "automation-layout-timeouts.v1", "automation-outbox.v1", "resource-ownership.v1",
+        "automation-cell-stream.v1", "automation-editable-metadata.v1", "automation-layout-timeouts.v1", "automation-outbox.v1", "automation-relationships.v1", "resource-ownership.v1",
       ]);
       await renameToLegacy(repaired, true);
       const second = await initDb(config, log);

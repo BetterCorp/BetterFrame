@@ -1,6 +1,6 @@
 import type { DbAdapter } from "./db-adapter.js";
 import { PUBLIC_MIGRATIONS } from "./migrations-pg.js";
-import { automationMigrationSql, automationCellStreamMigrationSql, automationLayoutTimeoutMigrationSql, automationEditableMetadataMigrationSql } from "../bp-automation.js";
+import { automationMigrationSql, automationCellStreamMigrationSql, automationLayoutTimeoutMigrationSql, automationEditableMetadataMigrationSql, automationRelationshipMigrationSql } from "../bp-automation.js";
 import { OWNED_RESOURCE_TABLES } from "./resource-ownership.js";
 
 // BP extensions deliberately use stable IDs independently of core migration positions.
@@ -322,5 +322,8 @@ export async function applyBpTenantMigrations(
   );
   await step(
     db, schema, "automation-editable-metadata.v1", automationEditableMetadataMigrationSql(schema),
+  );
+  await step(
+    db, schema, "automation-relationships.v1", automationRelationshipMigrationSql(schema),
   );
 }

@@ -255,6 +255,43 @@ export function automationEditableMetadataMigrationSql(schema: string): string {
   }).join("\n");
 }
 
+// Joins refresh the resource whose configuration exposes the relationship.
+export const AUTOMATION_RELATIONSHIPS = {
+  display_layouts: ["displays", "display_id"],
+  camera_labels: ["cameras", "camera_id"],
+  device_labels: ["camera_devices", "device_id"],
+  kiosk_labels: ["kiosks", "kiosk_id"],
+  layout_labels: ["layouts", "layout_id"],
+} as const;
+
+export function automationRelationshipMigrationSql(schema: string): string {
+  const q = quotedSchema(schema);
+  return `CREATE FUNCTION ${q}.capture_bp_relationship_activity() RETURNS trigger LANGUAGE plpgsql AS $$
+  DECLARE old_data JSONB; new_data JSONB; parent_id TEXT; parent_exists BOOLEAN;
+  BEGIN
+    IF TG_OP <> 'INSERT' THEN old_data := to_jsonb(OLD); END IF;
+    IF TG_OP <> 'DELETE' THEN new_data := to_jsonb(NEW); END IF;
+    IF TG_OP='UPDATE' AND old_data IS NOT DISTINCT FROM new_data THEN RETURN NULL; END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.tenants t JOIN public.bp_tenant_bindings b ON b.frame_tenant_id=t.id
+      WHERE t.schema_name=TG_TABLE_SCHEMA AND t.is_active AND b.state='ready') THEN RETURN NULL; END IF;
+    FOR parent_id IN SELECT DISTINCT value FROM unnest(ARRAY[old_data->>TG_ARGV[1],new_data->>TG_ARGV[1]]) ids(value)
+      WHERE value IS NOT NULL LOOP
+      -- A raw FK cascade must not refresh the parent that is already deleted.
+      EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I WHERE id=$1)', TG_TABLE_SCHEMA, TG_ARGV[0])
+        INTO parent_exists USING parent_id;
+      IF parent_exists THEN
+        EXECUTE format('INSERT INTO %I.bp_automation_events(topic,resource_type,resource_id,operation,details) VALUES($1,$2,$3,$4,$5)', TG_TABLE_SCHEMA)
+          USING TG_ARGV[0] || '.update', TG_ARGV[0], parent_id, 'update', '{}'::jsonb;
+      END IF;
+    END LOOP;
+    RETURN NULL;
+  END $$;
+  ${Object.entries(AUTOMATION_RELATIONSHIPS).map(([table, [parent, key]]) =>
+    `CREATE TRIGGER ${table}_bp_relation_activity AFTER INSERT OR UPDATE OR DELETE ON ${q}."${table}"
+      FOR EACH ROW EXECUTE FUNCTION ${q}.capture_bp_relationship_activity('${parent}','${key}');`,
+  ).join("\n")}`;
+}
+
 export async function readActivities(db: DbAdapter, schema: string) {
   return db.withSearchPath(schema, async () => {
     // This is a recent snapshot, not a cursor: concurrent transactions may commit out of sequence.

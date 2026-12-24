@@ -64,6 +64,8 @@ jobs:
         run: TSX_TSCONFIG_PATH=server/tsconfig.test.json node --import tsx scripts/test-web-actions-editor.mjs
       - name: Web permission editor in Chromium
         run: TSX_TSCONFIG_PATH=server/tsconfig.test.json node --import tsx scripts/test-web-permissions-editor.mjs
+      - name: BP cell editor preserves current content in Chromium
+        run: TSX_TSCONFIG_PATH=server/tsconfig.test.json node --import tsx scripts/test-bp-cell-editor.mjs
       - name: Node-RED routing and deployment syntax
         env:
           BF_NODERED_MANAGER_SECRET: 0123456789abcdef0123456789abcdef

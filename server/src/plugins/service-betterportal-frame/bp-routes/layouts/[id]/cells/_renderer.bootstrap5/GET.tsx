@@ -4,7 +4,7 @@ import type { Infer } from "anyvali";
 import type { ResponseSchema } from "../GET.js";
 import { Navigation } from "../../../../../ui.js";
 type Data = Infer<typeof ResponseSchema>;
-function Fields({
+export function Fields({
   cell,
   entities,
 }: {
@@ -60,7 +60,10 @@ function Fields({
       <label class="d-block">
         Content
         <select class="form-select" name="entity_id">
-          <option value="">Empty</option>
+          {cell.id && !entities.some(entity => entity.id === cell.entity_id) ? (
+            <option disabled selected>Keep current content</option>
+          ) : null}
+          <option value="" selected={!cell.id && !cell.entity_id}>Empty</option>
           {entities.map((e) => (
             <option value={e.id} selected={e.id === cell.entity_id}>
               {e.name}

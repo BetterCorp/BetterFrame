@@ -27,7 +27,7 @@ test("persistent kiosk data is mounted before services can use it", () => {
 test("unpaired kiosks render pairing and confirm boot before checking signed OS updates", () => {
   const kiosk = readFileSync(new URL("../../client/src/platform/linux/ui.rs", import.meta.url), "utf8");
   const api = readFileSync(new URL("../src/plugins/service-api-http/index.ts", import.meta.url), "utf8");
-  const proxy = readFileSync(new URL("../../deploy/angie/betterframe.docker.conf", import.meta.url), "utf8");
+  const proxy = readFileSync(new URL("../../deploy/angie/betterframe.nodered.conf", import.meta.url), "utf8");
   const update = kiosk.indexOf("os_update::check_public(&server)");
   const pairing = kiosk.indexOf("WorkerMsg::ShowPairingCode(session.code.clone())");
   const gate = kiosk.indexOf("os_update::enabled() && os_update::boot_is_confirmed()");
@@ -91,7 +91,7 @@ test("operator credentials stay in HttpOnly cookies and stale previews are abort
 test("webview kiosk credentials become server-issued host-only cookies", () => {
   const linux = readFileSync(new URL("../../client/src/platform/linux/ui.rs", import.meta.url), "utf8");
   const windows = readFileSync(new URL("../../client/src/platform/windows/renderer.rs", import.meta.url), "utf8");
-  const proxy = readFileSync(new URL("../../deploy/angie/betterframe.docker.conf", import.meta.url), "utf8");
+  const proxy = readFileSync(new URL("../../deploy/angie/betterframe.nodered.conf", import.meta.url), "utf8");
   const secureCookie = kioskSessionCookie("bf-test", true);
   const lanCookie = kioskSessionCookie("bf-test", false);
 

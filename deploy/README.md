@@ -6,7 +6,7 @@ BetterFrame ships as **two artifacts**, deployable in any combination:
 
 | Variant      | What it runs                              | Where it runs                |
 |--------------|-------------------------------------------|------------------------------|
-| **bf-server**| Docker compose (server + Angie + Node-RED)| Coolify / VM / on-prem box   |
+| **bf-server**| Docker compose (server + proxy + PostgreSQL)| Coolify / VM / on-prem box   |
 | **bf-client**| Rust kiosk binary + Sway + A/B OS        | Pi 5 or x86 wall PC          |
 | **Windows**  | Native agent/app + RTSP camera rendering | Windows wall PC              |
 | *bf-aio*     | Both, single Pi                            | **Demo / single-site only**  |
@@ -23,8 +23,8 @@ Pull the repo on the host. Configure via env (overrides `sec-config.yaml`):
 
 ```
 BF_PG_PASSWORD=<random database password>
-BF_NODERED_MANAGER_SECRET=<random value, at least 32 characters>
-BF_NODERED_URL=http://nodered:1880
+BF_BP_ENABLED=true
+BF_BP_CONTROL_PLANE_URL=<BP control plane URL>
 BF_SELF_URL=http://server:18080
 BF_FIRMWARE_SIGNING_KEY=        # optional server-owned key for ioBOX firmware
 BF_CLIENT_FIRMWARE_PUBLIC_KEY=  # vendor public PEM used to verify client releases
@@ -36,6 +36,10 @@ In Coolify: create a Docker compose stack pointing at the repo's
 `angie` service. Use `deploy/scripts/backup-stack.sh` for coordinated encrypted PostgreSQL,
 server-key, and Node-RED backups. See [backup recovery](../docs/backup-recovery.md);
 legacy browser SQLite archives cannot restore this stack.
+
+Node-RED is optional. See [BP automation and legacy compatibility hosting](../docs/betterportal-automation.md)
+for the webhook/SSE contract and `compose.nodered.yaml`. Existing FlowFuse dashboard
+layouts still require compatibility hosting until their URLs are migrated.
 
 ### bf-client (kiosk Pi)
 

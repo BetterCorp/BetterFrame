@@ -1,3 +1,9 @@
+import {
+  initializeBpMigrations,
+  applyBpPublicMigrations,
+  reconcileLegacyBpTenant,
+  applyBpTenantMigrations,
+} from "./bp-migrations.js";
 /**
  * initDb — initialize the PostgreSQL database from config.
  *
@@ -7,7 +13,11 @@
 import { Repository } from "./repository.js";
 import type { DbAdapter } from "./db-adapter.js";
 import type { DbConfig } from "./config.js";
-import { tenantSchemaName, legacyTenantSchemaName, storedPostgresIdentifier } from "./tenant-schema.js";
+import {
+  tenantSchemaName,
+  legacyTenantSchemaName,
+  storedPostgresIdentifier,
+} from "./tenant-schema.js";
 import { quotedSchema } from "./platform-admin.js";
 import { mirrorPlatformAdmins } from "./platform-admin.js";
 
@@ -43,9 +53,14 @@ export async function initDb(
         applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         PRIMARY KEY (schema_name, version)
       )`);
-      const { PUBLIC_MIGRATIONS, TENANT_MIGRATIONS } = await import("./migrations-pg.js");
+      const { PUBLIC_MIGRATIONS, TENANT_MIGRATIONS } =
+        await import("./migrations-pg.js");
+      await initializeBpMigrations(adapter);
       await applyMigrations(adapter, "public_global", PUBLIC_MIGRATIONS, log);
+      await applyBpPublicMigrations(adapter);
+      await reconcileLegacyBpTenant(adapter, "public");
       await applyMigrations(adapter, "public", TENANT_MIGRATIONS, log);
+      await applyBpTenantMigrations(adapter, "public");
       await adapter.run(`INSERT INTO public.tenants (name, slug, schema_name, is_active)
         VALUES ('Default', 'default', 'public', true) ON CONFLICT (slug) DO NOTHING`);
       const tenants = await adapter.all<{ slug: string; schema_name: string }>(
@@ -57,7 +72,10 @@ export async function initDb(
       for (const tenant of tenants) {
         const storedName = storedPostgresIdentifier(tenant.schema_name);
         const previousOwner = schemaOwners.get(storedName);
-        if (previousOwner) throw new Error(`ambiguous legacy tenant schema ${storedName}: registered by ${previousOwner} and ${tenant.slug}`);
+        if (previousOwner)
+          throw new Error(
+            `ambiguous legacy tenant schema ${storedName}: registered by ${previousOwner} and ${tenant.slug}`,
+          );
         schemaOwners.set(storedName, tenant.slug);
       }
       for (const tenant of tenants) {
@@ -68,16 +86,47 @@ export async function initDb(
           const storedName = storedPostgresIdentifier(schemaName);
           // Cast to text: comparing pg_namespace.name to a name-typed parameter
           // can silently truncate the lookup argument too.
-          const exists = await adapter.get("SELECT 1 FROM pg_namespace WHERE nspname::text = ?", [storedName]);
+          const exists = await adapter.get(
+            "SELECT 1 FROM pg_namespace WHERE nspname::text = ?",
+            [storedName],
+          );
           if (exists) {
             const oldQuoted = `"${storedName.replaceAll('"', '""')}"`;
-            await adapter.exec(`ALTER SCHEMA ${oldQuoted} RENAME TO ${quotedSchema(repaired)}`);
-            await adapter.run(`INSERT INTO public.schema_migrations (schema_name, version, applied_at)
+            await adapter.exec(
+              `ALTER SCHEMA ${oldQuoted} RENAME TO ${quotedSchema(repaired)}`,
+            );
+            await adapter.run(
+              `INSERT INTO public.schema_migrations (schema_name, version, applied_at)
               SELECT ?, version, applied_at FROM public.schema_migrations WHERE schema_name IN (?, ?)
-              ON CONFLICT (schema_name, version) DO NOTHING`, [repaired, schemaName, storedName]);
-            await adapter.run("DELETE FROM public.schema_migrations WHERE schema_name IN (?, ?)", [schemaName, storedName]);
+              ON CONFLICT (schema_name, version) DO NOTHING`,
+              [repaired, schemaName, storedName],
+            );
+            await adapter.run(
+              "DELETE FROM public.schema_migrations WHERE schema_name IN (?, ?)",
+              [schemaName, storedName],
+            );
+            for (const [ledger, keys] of [
+              ["bp_schema_migrations", "migration_id, applied_at"],
+              [
+                "bp_legacy_migration_history",
+                "source_lineage, version, applied_at, archived_at",
+              ],
+            ]) {
+              await adapter.run(
+                `INSERT INTO public.${ledger}(schema_name, ${keys})
+                SELECT ?, ${keys} FROM public.${ledger} WHERE schema_name IN (?, ?) ON CONFLICT DO NOTHING`,
+                [repaired, schemaName, storedName],
+              );
+              await adapter.run(
+                `DELETE FROM public.${ledger} WHERE schema_name IN (?, ?)`,
+                [schemaName, storedName],
+              );
+            }
           }
-          await adapter.run("UPDATE public.tenants SET schema_name = ? WHERE slug = ?", [repaired, tenant.slug]);
+          await adapter.run(
+            "UPDATE public.tenants SET schema_name = ? WHERE slug = ?",
+            [repaired, tenant.slug],
+          );
           schemaName = repaired;
         }
         await createTenantSchema(adapter, tenant.slug, log, schemaName);
@@ -98,21 +147,33 @@ export async function initDb(
 /**
  * Create a new tenant schema and run all TENANT_MIGRATIONS inside it.
  */
-async function applyMigrations(adapter: DbAdapter, name: string, migrations: readonly string[], log: DbLog): Promise<void> {
+async function applyMigrations(
+  adapter: DbAdapter,
+  name: string,
+  migrations: readonly string[],
+  log: DbLog,
+): Promise<void> {
   const version = await adapter.get<{ version: number }>(
-    "SELECT COALESCE(MAX(version), 0) AS version FROM public.schema_migrations WHERE schema_name = ?", [name],
+    "SELECT COALESCE(MAX(version), 0) AS version FROM public.schema_migrations WHERE schema_name = ?",
+    [name],
   );
   for (let i = version?.version ?? 0; i < migrations.length; i++) {
     await adapter.transaction(async () => {
       await adapter.exec(migrations[i]!);
-      await adapter.run("INSERT INTO public.schema_migrations (schema_name, version) VALUES (?, ?)", [name, i + 1]);
+      await adapter.run(
+        "INSERT INTO public.schema_migrations (schema_name, version) VALUES (?, ?)",
+        [name, i + 1],
+      );
     });
   }
   log.info(`schema ${name} at migration ${migrations.length}`);
 }
 
 export async function createTenantSchema(
-  adapter: DbAdapter, slug: string, log: DbLog, existingSchemaName?: string,
+  adapter: DbAdapter,
+  slug: string,
+  log: DbLog,
+  existingSchemaName?: string,
 ): Promise<void> {
   const schemaName = existingSchemaName ?? tenantSchemaName(slug);
   const quoted = quotedSchema(schemaName);
@@ -121,7 +182,9 @@ export async function createTenantSchema(
     await adapter.exec(`CREATE SCHEMA IF NOT EXISTS ${quoted}`);
     await adapter.withSearchPath(schemaName, async () => {
       const { TENANT_MIGRATIONS } = await import("./migrations-pg.js");
+      await reconcileLegacyBpTenant(adapter, schemaName);
       await applyMigrations(adapter, schemaName, TENANT_MIGRATIONS, log);
+      await applyBpTenantMigrations(adapter, schemaName);
       await mirrorPlatformAdmins(adapter, [schemaName]);
     });
   });

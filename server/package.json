@@ -17,12 +17,39 @@
     "start": "bsb-plugin-cli start",
     "dev": "cross-env NODE_OPTIONS=\"--import tsx\" bsb-plugin-cli dev",
     "test": "cross-env TSX_TSCONFIG_PATH=tsconfig.test.json node --import tsx tests/run-tests.ts",
-    "schemas:export": "node --enable-source-maps lib/scripts/export-schemas.js"
+    "schemas:export": "node --enable-source-maps lib/scripts/export-schemas.js",
+    "bp:gen": "bp run gen",
+    "bp:types": "bp run types",
+    "bp:contract": "bp run contract",
+    "bp:check": "bp run check-routes",
+    "pretest": "npm run bp:gen"
   },
-  "bsb": {},
+  "bsb": {
+    "hooks": {
+      "afterSchemas": [
+        "bp:gen",
+        "bp:types"
+      ],
+      "afterBuild": [
+        "bp:contract"
+      ]
+    },
+    "schemaPackages": [
+      {
+        "package": "@betterportal/plugin-bsb",
+        "version": "12.1.0",
+        "sha256": "d2ecf0cbc468665db7f516694fffe18cf507fffc2f98be0618b91797c15c9a49",
+        "schemas": [
+          "BetterPortalConfigSchema"
+        ]
+      }
+    ]
+  },
   "dependencies": {
-    "@bsb/base": "^9.6.87",
-    "anyvali": "^1.1.0",
+    "@betterportal/framework": "12.1.0",
+    "@betterportal/plugin-bsb": "12.1.0",
+    "@bsb/base": "9.10.0",
+    "anyvali": "1.2.0",
     "argon2": "^0.44.0",
     "h3": "^2.0.1-rc.22",
     "handlebars": "^4.7.10",
@@ -31,17 +58,24 @@
     "onvif": "^0.8.1",
     "otpauth": "^9.5.1",
     "pg": "^8.13.1",
+    "srvx": "^1.0.11",
     "uuidv7": "^1.0.2",
     "ws": "^8.20.0"
   },
   "devDependencies": {
-    "@types/node": "^25.0.0",
+    "@types/node": "^26.6.6",
     "@types/pg": "^8.20.0",
     "@types/ws": "^8.18.1",
+    "cross-env": "^10.1.0",
     "playwright": "^1.65.0",
     "socket.io": "4.8.1",
     "socket.io-client": "4.8.1",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3"
+  },
+  "betterportal": {
+    "routes": [
+      "src/plugins/service-betterportal-frame/bp-routes/"
+    ]
   }
 }

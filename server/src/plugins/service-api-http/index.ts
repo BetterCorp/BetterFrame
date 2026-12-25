@@ -91,6 +91,7 @@ const ConfigSchema = av.object(
     loginLockoutThreshold: av.int().min(1).default(8),
     loginLockoutSeconds: av.int().min(1).default(900),
     totpIssuer: av.string().minLength(1).default("BetterFrame"),
+    noderedEnabled: av.bool().default(false),
     noderedUrl: av.string().minLength(1).default("http://127.0.0.1:1880"),
     /** MQTT broker URL (e.g. mqtt://broker:1883). Empty = disabled. */
     mqttUrl: av.string().default(""),
@@ -163,6 +164,8 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
       { dataDir },
       { info: (m) => obs.log.info(m as any, {}), warn: (m) => obs.log.warn(m as any, {}) },
     );
+    repo.setCameraCredentialCodec(secrets);
+
     const auth = createAuth(repo, secrets, {
       sessionIdleSeconds: this.config.sessionIdleSeconds,
       sessionMaxSeconds: this.config.sessionMaxSeconds,
@@ -176,7 +179,7 @@ export class Plugin extends BSBService<InstanceType<typeof Config>, typeof Event
     });
     const codeTtl = this.config.codeTtlSeconds;
     const nodered = initNoderedBridge(
-      { baseUrl: noderedUrl },
+      { baseUrl: noderedUrl, enabled: this.config.noderedEnabled },
       { info: (m) => obs.log.info(m as any, {}), warn: (m) => obs.log.warn(m as any, {}) },
     );
     const firmware = initFirmware(

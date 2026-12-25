@@ -19,7 +19,7 @@ test("dashboard catalog uses authenticated tenant UUID endpoint and surfaces dis
       assert.equal(new Headers(options.headers).get("authorization"), `Bearer ${process.env["BF_NODERED_MANAGER_SECRET"]}`);
       return failure ? new Response(null, { status: 503 }) : Response.json([page]);
     }) as typeof fetch;
-    const bridge = initNoderedBridge({ baseUrl: "http://manager" }, { info() {}, warn() {} });
+    const bridge = initNoderedBridge({ baseUrl: "http://manager", enabled: true }, { info() {}, warn() {} });
     assert.deepEqual(await bridge.listDashboards("tenant-id"), [page]);
     failure = true;
     await assert.rejects(bridge.listDashboards("tenant-id"), /503/);

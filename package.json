@@ -21,5 +21,12 @@
     "schemas:export": "npm -w server run schemas:export",
     "vendor:anyvali-js": "./scripts/vendor-anyvali-js.sh",
     "vendor:htmx": "./scripts/vendor-htmx.sh"
+  },
+  "devDependencies": {
+    "h3": "^2.1.2",
+    "playwright": "^1.66.1",
+    "socket.io": "4.8.1",
+    "socket.io-client": "4.8.1",
+    "tsx": "^4.23.16"
   }
 }

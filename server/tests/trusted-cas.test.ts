@@ -85,7 +85,8 @@ test("admin routes upload multipart/PEM, download and delete with audit and no t
   assert.equal(f.audits[0].resource_id, ca.id, "Duplicate upload audits the actual stored row");
   assert.equal((await f.post("/admin/trusted-cas", { name: "Bad", pem: privateKey })).status, 422);
   const form = new FormData(); form.set("name", "Root"); form.set("certificate", new File([new X509Certificate(pem).raw], "root.der"));
-  assert.equal((await f.app.request("http://bf.test/admin/trusted-cas", { method: "POST", body: form })).status, 303);
+  const upload = await f.app.request("http://bf.test/admin/trusted-cas", { method: "POST", body: form });
+  assert.equal(upload.status, 303, await upload.text());
   assert.equal((await f.post("/admin/trusted-cas/players/player", { ca_ids: ["ca"] })).status, 404);
   const download = await f.app.request("http://bf.test/admin/trusted-cas/ca/certificate");
   assert.equal(await download.text(), ca.pem);

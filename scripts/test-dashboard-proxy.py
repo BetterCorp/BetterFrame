@@ -81,7 +81,7 @@ class DashboardProxyTests(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
-        config = (ROOT / "deploy/angie/betterframe.docker.conf").read_text()
+        config = (ROOT / "deploy/angie/betterframe.nodered.conf").read_text()
         for old, port in [("server:18080", admin), ("server:18081", api), ("server:18082", runtime), ("nodered:1880", runtime)]:
             config = config.replace(old, f"127.0.0.1:{port}")
         config = config.replace("listen 80", f"listen 127.0.0.1:{cls.port}")

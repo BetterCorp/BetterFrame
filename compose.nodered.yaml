@@ -1,0 +1,34 @@
+# Explicit compatibility mode for locally hosted Node-RED / FlowFuse dashboards.
+# docker compose -f compose.yaml -f compose.nodered.yaml up -d --build
+services:
+  server:
+    environment:
+      BF_NODERED_ENABLED: "true"
+      BF_NODERED_URL: http://nodered:1880
+      BF_NODERED_MANAGER_SECRET: ${BF_NODERED_MANAGER_SECRET:?set BF_NODERED_MANAGER_SECRET to at least 32 characters}
+  angie:
+    build:
+      args:
+        BF_PROXY_CONFIG: deploy/angie/betterframe.nodered.conf
+    depends_on: [server, nodered]
+  nodered:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.nodered
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      BF_NODERED_MANAGER_SECRET: ${BF_NODERED_MANAGER_SECRET:?set BF_NODERED_MANAGER_SECRET to at least 32 characters}
+      BF_NODERED_MAX_TENANTS: "50"
+      BF_NODERED_TENANT_MEMORY_MB: ${BF_NODERED_TENANT_MEMORY_MB:-256}
+    volumes:
+      - nrdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:1880/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    networks: [betterframe]
+volumes:
+  nrdata:

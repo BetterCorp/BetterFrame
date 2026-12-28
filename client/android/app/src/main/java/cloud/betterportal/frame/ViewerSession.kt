@@ -904,7 +904,9 @@ class ViewerSession internal constructor(context: Context, private val listener:
         val identity = state.optJSONObject("identity") ?: JSONObject()
         val encryptKey = identity.textValue("encrypt_key") ?: identity.textValue("cluster_key")
         updatePowerAssignment(assignedDisplayId(raw), activeEpoch)
-        renderSnapshot = RenderSnapshot(raw, serverUrl, encryptKey, dashboardSessionReady, activeEpoch, hostnameReport?.optString("revision"))
+        // An unsuccessful attempt must not consume the tile key for a later successful retry.
+        val routingRevision = appliedRoutingRevision(hostnameReport)
+        renderSnapshot = RenderSnapshot(raw, serverUrl, encryptKey, dashboardSessionReady, activeEpoch, routingRevision)
         renderWork(::renderAndEmit)
     }
 
@@ -1046,4 +1048,9 @@ class ViewerSession internal constructor(context: Context, private val listener:
     private fun capabilities() = JSONArray(listOf("android", "android-viewer", "android-viewer-v1", "android-standby-v1", "rtsp", "web", "html", "touch", "dpad")).apply {
         if (HostnamePlayback.supported()) put("hostname-overrides-v1")
     }
+}
+
+internal fun appliedRoutingRevision(report: JSONObject?): String? {
+    if (report?.optString("state") != "applied") return null
+    return (report.opt("revision") as? String)?.takeIf { it.isNotBlank() && it != "null" }
 }

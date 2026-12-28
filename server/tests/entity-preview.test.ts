@@ -4,12 +4,13 @@ import { EntitiesPage, EntityEditPage } from "../src/web-templates/admin-pages.j
 import { IptvPage } from "../src/web-templates/iptv.js";
 import type { Entity } from "../src/shared/types.js";
 
-test("custom HTML stays text in entity previews and editing, even when clipped mid-tag", () => {
+test("entity list omits content and the editor preserves custom HTML", () => {
   const html = '<iframe width="1800" title="A &amp; B" src="https://example.test/' + "x".repeat(90) + '"></iframe>';
   const entity = {id:"one", name:"A & B", type:"html", html_content:html} as Entity;
   const list = String(EntitiesPage({user:"admin", entities:[entity, {...entity,id:"two",name:"Second"}]}));
   assert.doesNotMatch(list, /<iframe/i);
-  assert.match(list, /&lt;iframe width="1800"/);
+  assert.doesNotMatch(list, /iframe|1800|<th>Detail<\/th>/i);
+  assert.match(list, /<th>Name<\/th><th[^>]*>Type<\/th>/);
   assert.match(list, /A &amp; B/);
   assert.match(list, /entities\/two/);
   const edit = String(EntityEditPage({user:"admin", entity, cameras:[]}));
@@ -25,8 +26,20 @@ test("playlist and channel labels render as text in both lists", () => {
   const entities = String(EntitiesPage({user:"admin", entities:[
     {id:"a", name, type:"iptv", description:"<i>Region</i>"} as Entity
   ]}));
+  assert.match(list, /&lt;i&gt;Region&lt;\/i&gt;/);
+  assert.doesNotMatch(entities, /Region/);
   for (const html of [list, entities]) {
     assert.match(html, /&lt;b&gt;News&lt;\/b&gt;/);
-    assert.match(html, /&lt;i&gt;Region&lt;\/i&gt;/);
   }
+});
+
+test("full-screen markup, stream details and web URLs stay out of All Entities", () => {
+  const page = String(EntitiesPage({user:"admin", entities:[
+    {id:"one",name:"Camera panel",type:"html",html_content:'<div style="position:fixed;inset:0;background:black">Full screen</div>'},
+    {id:"two",name:"Station",type:"iptv",description:"Station group"},
+    {id:"three",name:"Monitor",type:"web",web_url:"https://example.test/monitor"},
+  ] as Entity[]}));
+  assert.doesNotMatch(page, /Full screen|Station group|example\.test|inset:0;background:black/);
+  assert.match(page, /entities\/three/);
+  assert.match(String(EntitiesPage({user:"admin", entities:[]})), /colspan="2"[^>]*>No entities yet/);
 });

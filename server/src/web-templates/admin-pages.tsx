@@ -1010,15 +1010,6 @@ function entityBadge(type: string) {
   return <span class={`badge ${cls}`}>{entityTypeLabel(type)}</span>;
 }
 
-function entityDetail(e: Entity): string {
-  if (e.type === "iptv") return e.description || "Live stream";
-  if (e.type === "camera") return e.camera_id ? `cam #${String(e.camera_id)}` : "—";
-  if (e.type === "web") return e.web_url ?? "—";
-  if (e.type === "html") return e.html_content ? `${e.html_content.slice(0, 80)}…` : "—";
-  if (e.type === "dashboard") return e.dashboard_id ? `/dash/${e.dashboard_id}` : "—";
-  return "—";
-}
-
 export function EntitiesPage(props: EntitiesPageProps) {
   const dashboards = props.entities.filter((e) => e.type === "dashboard");
   const others = props.entities.filter((e) => e.type !== "dashboard");
@@ -1044,20 +1035,18 @@ export function EntitiesPage(props: EntitiesPageProps) {
         <table style="table-layout:fixed">
           <thead>
             <tr>
-              <th style="width:32%">Name</th>
+              <th>Name</th>
               <th style="width:9rem">Type</th>
-              <th>Detail</th>
             </tr>
           </thead>
           <tbody>
             {others.length === 0 ? (
-              <tr><td colspan="3" style="text-align:center; color:#999; padding:2rem">No entities yet</td></tr>
+              <tr><td colspan="2" style="text-align:center; color:#999; padding:2rem">No entities yet</td></tr>
             ) : (
               others.map((e) => (
                 <tr>
                   <td style="overflow-wrap:anywhere"><a href={`/admin/entities/${e.id}`}><strong>{escapeText(entityDisplayName(e))}</strong></a></td>
                   <td>{entityBadge(e.type)}</td>
-                  <td style="color:#666; font-size:0.85rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{escapeText(entityDetail(e))}</td>
                 </tr>
               ))
             )}

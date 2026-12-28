@@ -1,3 +1,4 @@
+import { escapeText } from "./escape-text.js";
 import { WebPermissionsEditor } from "./web-permissions-editor.js";
 import { SimpleVmsKioskCard } from "./simple-vms-pages.js";
 import type { SimpleVmsSummary } from "../shared/simple-vms.js";
@@ -1025,7 +1026,7 @@ export function EntitiesPage(props: EntitiesPageProps) {
     <Layout title="Entities" user={props.user} activeNav="entities">
       <div class="section-header">
         <h2 class="section-title">All Entities</h2>
-        <div style="display:flex; gap:0.5rem">
+        <div style="display:flex; flex-wrap:wrap; gap:0.5rem">
           <form method="post" action="/admin/entities/sync-dashboards" style="display:inline">
             <button type="submit" class="btn btn-ghost">Sync Dashboards</button>
           </form>
@@ -1035,16 +1036,16 @@ export function EntitiesPage(props: EntitiesPageProps) {
       </div>
       <p style="color:#666; margin-bottom:1.25rem">
         Entities are reusable content blocks (a camera reference, an HTML
-        snippet, a web page, or a Node-RED dashboard tab). Bind one entity to
+        snippet, an IPTV channel, a web page, or a Node-RED dashboard tab). Bind one entity to
         any number of layout cells — edit the entity once and every cell
         updates.
       </p>
       <div class="table-wrap" style="margin-bottom:1.5rem">
-        <table>
+        <table style="table-layout:fixed">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Type</th>
+              <th style="width:32%">Name</th>
+              <th style="width:9rem">Type</th>
               <th>Detail</th>
             </tr>
           </thead>
@@ -1054,9 +1055,9 @@ export function EntitiesPage(props: EntitiesPageProps) {
             ) : (
               others.map((e) => (
                 <tr>
-                  <td><a href={`/admin/entities/${e.id}`}><strong>{entityDisplayName(e)}</strong></a></td>
+                  <td style="overflow-wrap:anywhere"><a href={`/admin/entities/${e.id}`}><strong>{escapeText(entityDisplayName(e))}</strong></a></td>
                   <td>{entityBadge(e.type)}</td>
-                  <td style="color:#666; font-size:0.85rem; max-width:20rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{entityDetail(e)}</td>
+                  <td style="color:#666; font-size:0.85rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">{escapeText(entityDetail(e))}</td>
                 </tr>
               ))
             )}
@@ -1087,7 +1088,7 @@ export function EntitiesPage(props: EntitiesPageProps) {
             ) : (
               dashboards.map((e) => (
                 <tr>
-                  <td><a href={`/admin/entities/${e.id}`}><strong>{entityDisplayName(e)}</strong></a></td>
+                  <td style="overflow-wrap:anywhere"><a href={`/admin/entities/${e.id}`}><strong>{escapeText(entityDisplayName(e))}</strong></a></td>
                   <td style="font-family:monospace; font-size:0.8rem; color:#666">{e.dashboard_id ?? "—"}</td>
                   <td style="color:#666; font-size:0.85rem">
                     {e.dashboard_id ? `/dash/${e.dashboard_id}` : "—"}
@@ -1220,7 +1221,7 @@ export function EntityNewPage(props: EntityNewPageProps) {
           <div class="ent-fields-html" style={selType === "html" ? "" : "display:none"}>
             <div class="form-group">
               <label for="html_content">HTML</label>
-              <textarea id="html_content" name="html_content" class="form-input" rows="6">{v["html_content"] ?? ""}</textarea>
+              <textarea id="html_content" name="html_content" class="form-input" rows="6">{escapeText(v["html_content"] ?? "")}</textarea>
             </div>
           </div>
 
@@ -1251,7 +1252,7 @@ export function EntityEditPage(props: EntityEditPageProps) {
   const allowlist = Array.isArray(inputOptions["keyboard_allowlist"]) ? inputOptions["keyboard_allowlist"].join(", ") : "";
   return (
     <Layout
-      title={`Entity: ${entityDisplayName(e)}`}
+      title={`Entity: ${escapeText(entityDisplayName(e))}`}
       user={props.user}
       activeNav="entities"
       flash={
@@ -1328,7 +1329,7 @@ export function EntityEditPage(props: EntityEditPageProps) {
             {e.type === "html" && (
               <div class="form-group">
                 <label for="html_content">HTML</label>
-                <textarea id="html_content" name="html_content" class="form-input" rows="8">{e.html_content ?? ""}</textarea>
+                <textarea id="html_content" name="html_content" class="form-input" rows="8">{escapeText(e.html_content ?? "")}</textarea>
               </div>
             )}
             {e.type === "dashboard" && (
@@ -3285,7 +3286,7 @@ export function renderCellSidebar(
             <option value="">-- Empty --</option>
             {entities.map((e) => (
               <option value={String(e.id)} selected={c.entity_id === e.id}>
-                [{entityTypeLabel(e.type)}] {entityDisplayName(e)}
+                [{entityTypeLabel(e.type)}] {escapeText(entityDisplayName(e))}
               </option>
             ))}
           </select>
@@ -5786,7 +5787,7 @@ export function AbleSignScreenDetailPage(props: AbleSignScreenDetailPageProps) {
           <div>{"Digital Signage ID: "}{String(s.ablesign_screen_id)}</div>
           <div>{"Status: "}{s.online ? "Online" : "Offline"}</div>
           <div>{"Source: "}{props.entity ? "Internal" : "External"}</div>
-          {props.entity ? <div>{"Entity: "}<a href={`/admin/entities/${String(props.entity.id)}`}>{entityDisplayName(props.entity)}</a></div> : ""}
+          {props.entity ? <div>{"Entity: "}<a href={`/admin/entities/${String(props.entity.id)}`}>{escapeText(entityDisplayName(props.entity))}</a></div> : ""}
           {r?.heartbeatTime ? <div>{"Last heartbeat: "}<LocalTime value={r.heartbeatTime} /></div> : ""}
           {r?.timezone ? <div>{"Timezone: "}{String(r.timezone)}</div> : ""}
         </div>

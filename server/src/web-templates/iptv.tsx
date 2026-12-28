@@ -1,3 +1,4 @@
+import { escapeText } from "./escape-text.js";
 import { Layout } from "./layout.js";
 import type { Channel } from "../shared/iptv.js";
 
@@ -20,12 +21,12 @@ export function IptvPage(props: {
     <p>Only import trusted playlists. Displays connect directly to selected streams. Removing a playlist keeps its entities.</p>
     <div>{sources.map(s => <form method="post" action="/admin/iptv/remove" style="display:flex;gap:1rem;align-items:center">
       <input type="hidden" name="source" value={s.id}/>
-      <a href={"/admin/iptv?source=" + s.id}>{s.name}</a>
+      <a href={"/admin/iptv?source=" + s.id}>{escapeText(s.name)}</a>
       <button class="btn btn-sm" formaction="/admin/iptv/refresh">Refresh</button>
       <button class="btn btn-sm btn-ghost">Remove</button>
     </form>)}</div>
     {source && <div>
-      <h3>{sources.find(s => s.id === source)?.name} · {matches} of {count} channels</h3>
+      <h3>{escapeText(sources.find(s => s.id === source)?.name ?? "")} · {matches} of {count} channels</h3>
       <form method="get" action="/admin/iptv">
         <input type="hidden" name="source" value={source}/>
         <input type="search" name="q" value={query} placeholder="Channel or group" aria-label="Channel or group"/>
@@ -33,7 +34,7 @@ export function IptvPage(props: {
       </form>
       <table><thead><tr><th>Channel</th><th>Group</th><th>Format</th><th>Entity</th></tr></thead>
         <tbody>{channels.map(c => <tr>
-          <td>{c.name}</td><td>{c.group}</td><td>{new URL(c.url).protocol.slice(0,-1).toUpperCase()}</td>
+          <td style="overflow-wrap:anywhere">{escapeText(c.name)}</td><td style="overflow-wrap:anywhere">{escapeText(c.group)}</td><td>{new URL(c.url).protocol.slice(0,-1).toUpperCase()}</td>
           <td>{added.has(c.key) ? "Added" : <form method="post" action="/admin/iptv/add">
             <input type="hidden" name="source" value={source}/>
             <input type="hidden" name="q" value={query}/>

@@ -2,9 +2,8 @@ import type { SmartUrlStep } from "../schemas/wire/smart-url.js";
 import { SMART_URL_STEP_TYPES } from "../schemas/wire/smart-url.js";
 import type { WebActions } from "../shared/web-actions.js";
 
-function escapeText(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
+import { escapeText } from "./escape-text.js";
+
 function stepValue(step: SmartUrlStep): string {
   return step.type === "fill" ? `${step.selector ?? ""}=${step.value ?? ""}` : step.url ?? step.selector ?? step.script ?? (step.delay_ms == null ? "" : String(step.delay_ms));
 }

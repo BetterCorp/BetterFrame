@@ -5,7 +5,7 @@
 3. In the layout editor, select a block, choose the channel and save. Use **Contain** to keep the complete image visible.
 4. Check **Play audio** only on blocks you want to hear. Cameras need a supported audio track. Web pages, dashboards and embeds also need the entity’s **Sound** permission. Autoplay and display volume remain separate settings. The viewer adds no audio badge or control.
 
-Use a channel directory with an `#EXTM3U` header. An individual HLS manifest lists variants or segments, so it cannot serve as the directory. The portal accepts up to 8 MiB and 50,000 unique streams. Only use trusted providers. The portal rejects private playlist destinations and URLs containing user information. Playlist data and selected links are encrypted in the database. Assigned displays receive playable links, which can include access tokens.
+Use a channel directory with an `#EXTM3U` header. An individual HLS manifest lists variants or segments, so it cannot serve as the directory. The portal accepts up to 64 MiB, 200,000 unique streams and 24 MiB of combined stream URLs. Only use trusted providers. The portal rejects private playlist destinations and URLs containing user information. Playlist data and selected links are encrypted in the database. Assigned displays receive playable links, which can include access tokens.
 
 **Refresh** replaces the catalogue. Added entities keep their selected URL, even if you remove the playlist. If a provider rotates a stream URL, add the new stream and reassign its blocks. There is no scheduled synchronization.
 

@@ -3,12 +3,11 @@ import type { Channel } from "../shared/iptv.js";
 
 export function IptvPage(props: {
   user: string; sources: Array<{id: string; name: string}>; source: string;
-  query: string; page: number; channels: Channel[]; added: Set<string>;
+  query: string; page: number; count: number; matches: number; channels: Channel[]; added: Set<string>;
 }) {
   const { user, sources, source, query, channels, added } = props;
-  const filtered = channels.filter(c => (c.name + " " + c.group).toLowerCase().includes(query.toLowerCase()));
-  const pages = Math.ceil(filtered.length / 100);
-  const page = Math.max(1, Math.min(props.page, pages));
+  const { page, matches, count } = props;
+  const pages = Math.ceil(matches / 100);
   const link = (n: number) => "/admin/iptv?" + new URLSearchParams({ source, q: query, page: String(n) });
   return <Layout title="IPTV channels" user={user} activeNav="entities">
     <a href="/admin/entities">← Entities</a>
@@ -26,14 +25,14 @@ export function IptvPage(props: {
       <button class="btn btn-sm btn-ghost">Remove</button>
     </form>)}</div>
     {source && <div>
-      <h3>{sources.find(s => s.id === source)?.name} · {filtered.length} of {channels.length} channels</h3>
+      <h3>{sources.find(s => s.id === source)?.name} · {matches} of {count} channels</h3>
       <form method="get" action="/admin/iptv">
         <input type="hidden" name="source" value={source}/>
         <input type="search" name="q" value={query} placeholder="Channel or group" aria-label="Channel or group"/>
         <button class="btn">Search</button>
       </form>
       <table><thead><tr><th>Channel</th><th>Group</th><th>Format</th><th>Entity</th></tr></thead>
-        <tbody>{filtered.slice((page-1)*100, page*100).map(c => <tr>
+        <tbody>{channels.map(c => <tr>
           <td>{c.name}</td><td>{c.group}</td><td>{new URL(c.url).protocol.slice(0,-1).toUpperCase()}</td>
           <td>{added.has(c.key) ? "Added" : <form method="post" action="/admin/iptv/add">
             <input type="hidden" name="source" value={source}/>

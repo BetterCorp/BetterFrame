@@ -18,12 +18,11 @@ export function registerIptvRoutes(app: H3, deps: AdminDeps, notify: () => void,
     if (importing) return new Response("A playlist import is in progress. Try again shortly.", {status: 409});
     importing = true;
     try {
-      const result = await load(url).catch((error: unknown) =>
+      const data = await load(url).then(channels => packCatalogue(url, channels)).catch((error: unknown) =>
         new Response(error instanceof PlaylistError ? error.message :
           "Cannot load this playlist. Check that the public HTTP(S) URL is reachable and returns an M3U directory.",
           {status: 422}));
-      if (result instanceof Response) return result;
-      const data = await packCatalogue(url, result);
+      if (data instanceof Response) return data;
       return await persist(deps.secrets.encryptString(data, "iptv-source"));
     } finally {
       importing = false;

@@ -58,3 +58,12 @@ test("rejects oversized streams even without a content length", async () => {
   }
   await assert.rejects(readChannels(oversized(), source), /64 MiB/);
 });
+
+test("long escaped queries round-trip even when one JSON block exceeds 12 MiB", async () => {
+  const query = "\\".repeat(7000);
+  const links = Array.from({length: 1001}, (_, i) => "/channel/" + i + "?q=" + query);
+  const channels = parseChannels("#EXTM3U\n" + links.join("\n"), source);
+  assert.equal(channels.length, 1001);
+  const catalogue = unpackCatalogue(await packCatalogue(source.href, channels));
+  assert.deepEqual((await catalogue.page("", 10)).channels, channels.slice(900, 1000));
+});

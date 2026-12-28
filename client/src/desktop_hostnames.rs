@@ -59,6 +59,11 @@ pub(crate) fn active_routes() -> HostnameRoutes {
 
 pub(crate) fn camera_hostname(pipeline: &gstreamer::Pipeline) -> Option<String> {
     use gstreamer::prelude::*;
+    // uridecodebin3 is a bin. Its underlying source may not exist during preroll.
+    if let Some(http) = pipeline.by_name(crate::live_media::HTTP_SOURCE) {
+        let uri = http.property::<Option<String>>("uri")?;
+        return url::Url::parse(&uri).ok()?.host_str().map(str::to_string);
+    }
     let source = pipeline.iterate_sources().into_iter()
         .filter_map(Result::ok)
         .find(|element| element.factory().is_some_and(|factory| factory.name() == "rtspsrc"))?;

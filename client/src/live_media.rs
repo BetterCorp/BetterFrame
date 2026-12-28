@@ -66,6 +66,8 @@ impl AudioGate {
     }
 }
 
+pub(crate) const HTTP_SOURCE: &str = "live-http-source";
+
 pub fn video_decoder(
     pipeline: &gst::Pipeline,
     uri: &str,
@@ -76,6 +78,7 @@ pub fn video_decoder(
     let weak = pipeline.downgrade();
     if uri.starts_with("https://") || uri.starts_with("http://") {
         let decode = gst::ElementFactory::make("uridecodebin3")
+            .name(HTTP_SOURCE)
             .property("uri", uri).build().map_err(|e| e.to_string())?;
         pipeline.add(&decode).map_err(|e| e.to_string())?;
         decode.connect_pad_added(move |_, pad| {
@@ -123,6 +126,20 @@ pub fn video_decoder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_streams_participate_in_desktop_hostname_refresh() {
+        gst::init().unwrap();
+        for scheme in ["http", "https"] {
+            let pipeline = gst::Pipeline::new();
+            let uri = format!("{scheme}://live.example.test:8080/channel.m3u8");
+            video_decoder(&pipeline, &uri, None, None, AudioGate::default()).unwrap();
+            assert_eq!(
+                crate::desktop_hostnames::camera_hostname(&pipeline).as_deref(),
+                Some("live.example.test")
+            );
+        }
+    }
 
     #[test]
     fn only_visible_listeners_keep_a_shared_stream_audible() {

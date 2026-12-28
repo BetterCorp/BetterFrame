@@ -90,6 +90,15 @@ internal object HostnamePlayback {
         }
     }
 
+    // Change only name resolution, preserving HTTP Host, TLS SNI and certificate checks.
+    // Use a fresh pool per player so a changed policy cannot reuse a stale connection.
+    fun streamClient() = okhttp3.OkHttpClient.Builder()
+        .proxy(java.net.Proxy.NO_PROXY)
+        .dns(object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                okhttp3.Dns.SYSTEM.lookup(target(hostname) ?: hostname)
+        }).build()
+
     val cameraSockets: SocketFactory = object : SocketFactory() {
         private val default = SocketFactory.getDefault()
         override fun createSocket(host: String, port: Int): Socket =

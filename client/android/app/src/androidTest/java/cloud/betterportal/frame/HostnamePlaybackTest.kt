@@ -41,6 +41,15 @@ class HostnamePlaybackTest {
                 assertEquals("/mapped", request!!.path)
                 assertEquals("$hostname:${server.port}", request.getHeader("Host"))
             }
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setBody("segment"))
+                server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+                val request = okhttp3.Request.Builder().url("http://$hostname:${server.port}/live.ts").build()
+                HostnamePlayback.streamClient().newCall(request).execute().use {
+                    assertEquals("segment", it.body?.string())
+                }
+                assertEquals("$hostname:${server.port}", server.takeRequest().getHeader("Host"))
+            }
             ServerSocket(0).use { server ->
                 server.soTimeout = 2_000
                 HostnamePlayback.cameraSockets.createSocket(hostname, server.localPort).use { camera ->

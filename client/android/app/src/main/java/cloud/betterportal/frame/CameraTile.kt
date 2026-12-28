@@ -196,7 +196,11 @@ class CameraTile(context: Context, cell: JSONObject, onExpand: () -> Unit) : Vie
                 }
             })
             if (http) {
-                next.setMediaItem(MediaItem.fromUri(uri))
+                val data = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(HostnamePlayback.streamClient())
+                // Use the same routing policy for master playlists, variants, keys and segments.
+                val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(data)
+                    .createMediaSource(MediaItem.fromUri(uri))
+                next.setMediaSource(source)
             } else {
                 val source = RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(10_000)
                     .setSocketFactory(HostnamePlayback.cameraSockets)

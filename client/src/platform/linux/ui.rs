@@ -2806,6 +2806,7 @@ fn apply_operator_overrides(display_id: &str, layout: &mut crate::bundle::Bundle
         cell.row_span = 1;
         cell.col_span = 1;
         // A fullscreen operator camera is unbound to the first layout block.
+        cell.audio_enabled = false;
         cell.overlay_html = None;
         cell.content_type = "camera".to_string();
         cell.camera_id = Some(focus.camera_id);
@@ -4080,7 +4081,9 @@ pub fn test_overlay_refresh() {
         st.fullscreen_override = Some(FocusOverride { camera_id:"other-camera".into(), stream:"main".into(), generation:1 });
     });
     let mut fullscreen = layout.clone();
+    fullscreen.cells[0].audio_enabled = true;
     apply_operator_overrides("overlay-test", &mut fullscreen);
+    assert!(!fullscreen.cells[0].audio_enabled, "unbound operator cameras start silent");
     assert_eq!(fullscreen.cells[0].camera_id.as_deref(), Some("other-camera"));
     assert!(fullscreen.cells[0].overlay_html.is_none());
     assert!(layout.cells[0].overlay_html.is_some(), "operator overrides must retain configured block data for restore");

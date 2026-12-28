@@ -159,7 +159,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
     private val worker = Executors.newSingleThreadScheduledExecutor()
     // Projection is independent of potentially slow network I/O, so local touch/remote actions stay responsive.
     private val renderer = Executors.newSingleThreadScheduledExecutor()
-    private data class RenderSnapshot(val raw: String, val server: String, val encryptKey: String?, val cookieReady: Boolean, val epoch: Int)
+    private data class RenderSnapshot(val raw: String, val server: String, val encryptKey: String?, val cookieReady: Boolean, val epoch: Int, val routingRevision: String?)
     @Volatile private var renderSnapshot: RenderSnapshot? = null
     private data class PowerAssignment(val displayId: String, val epoch: Int)
     @Volatile private var powerAssignment: PowerAssignment? = null
@@ -904,7 +904,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
         val identity = state.optJSONObject("identity") ?: JSONObject()
         val encryptKey = identity.textValue("encrypt_key") ?: identity.textValue("cluster_key")
         updatePowerAssignment(assignedDisplayId(raw), activeEpoch)
-        renderSnapshot = RenderSnapshot(raw, serverUrl, encryptKey, dashboardSessionReady, activeEpoch)
+        renderSnapshot = RenderSnapshot(raw, serverUrl, encryptKey, dashboardSessionReady, activeEpoch, hostnameReport?.optString("revision"))
         renderWork(::renderAndEmit)
     }
 
@@ -943,6 +943,8 @@ class ViewerSession internal constructor(context: Context, private val listener:
                             val hostname = resolved?.let { android.net.Uri.parse(it).host }
                             camera.put(name + "Destination", hostname?.let(HostnamePlayback::target) ?: JSONObject.NULL)
                         }
+                        // A variant or segment may be routed even if the manifest host is unchanged.
+                        if (camera.optBoolean("iptv")) camera.put("routingRevision", snapshot.routingRevision)
                         camera.remove("username"); camera.remove("encryptedPassword")
                         if (camera.isNull("uri")) {
                             cell.put("kind", "placeholder").put("camera", JSONObject.NULL)

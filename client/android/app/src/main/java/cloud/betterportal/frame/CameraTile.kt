@@ -31,6 +31,7 @@ import kotlin.random.Random
 class CameraTile(context: Context, cell: JSONObject, onExpand: () -> Unit) : ViewerTile(context) {
     private val handler = Handler(Looper.getMainLooper())
     private val camera = cell.getJSONObject("camera")
+    private val audio = camera.optBoolean("allowAudio")
     private val diagnosticId = CameraDiagnostics.identifier(camera.optString("id"))
     private var uri = camera.optString("uri")
     private val fallbackUri = camera.optString("fallbackUri").takeUnless { it.isBlank() || it == "null" }
@@ -127,7 +128,8 @@ class CameraTile(context: Context, cell: JSONObject, onExpand: () -> Unit) : Vie
         lastVideoFrameAt = 0L
         lastPresentationTimeUs = Long.MIN_VALUE
         val frameEpoch = ++frameGeneration
-        if (!uri.startsWith("rtsp://", ignoreCase = true)) {
+        val http = camera.optBoolean("iptv") && android.net.Uri.parse(uri).scheme in listOf("https", "http")
+        if (!http && !uri.startsWith("rtsp://", ignoreCase = true)) {
             logDiagnostic("warn", "Unsupported stream scheme")
             spinner.visibility = View.GONE
             errorMessage.text = "Camera requires a supported RTSP stream"
@@ -150,9 +152,9 @@ class CameraTile(context: Context, cell: JSONObject, onExpand: () -> Unit) : Vie
                 .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(500, 2_000, 250, 500).build())
                 .build()
             player = next
-            next.volume = 0f
+            next.volume = if (audio) 1f else 0f
             next.trackSelectionParameters = next.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !audio).build()
             next.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
                 // Callback runs on the playback thread. Ignore retired players without
                 // posting a main-thread message for every decoded frame.
@@ -193,10 +195,14 @@ class CameraTile(context: Context, cell: JSONObject, onExpand: () -> Unit) : Vie
                     recover(if (decoderFailure) "Camera decoding unavailable. Reduce camera count or stream quality. Retrying…" else null)
                 }
             })
-            val source = RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(10_000)
-                .setSocketFactory(HostnamePlayback.cameraSockets)
-                .createMediaSource(MediaItem.fromUri(uri))
-            next.setMediaSource(source)
+            if (http) {
+                next.setMediaItem(MediaItem.fromUri(uri))
+            } else {
+                val source = RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(10_000)
+                    .setSocketFactory(HostnamePlayback.cameraSockets)
+                    .createMediaSource(MediaItem.fromUri(uri))
+                next.setMediaSource(source)
+            }
             next.prepare()
             next.playWhenReady = true
             handler.postDelayed(watchdog, 5_000)

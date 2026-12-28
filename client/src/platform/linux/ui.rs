@@ -112,6 +112,7 @@ const STALL_THRESHOLD_MS: u64 = 15_000;
 const HEAL_THRESHOLD_MS: u64 = 45_000;
 
 struct PipelineEntry {
+    audio: crate::live_media::AudioGate,
     _bus_watch: Box<dyn std::any::Any>,
     pipeline: gstreamer::Pipeline,
     paintable: gtk::gdk::Paintable,
@@ -2457,6 +2458,21 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
                             ensure_warm(cam_id, cam, selector, area)
                         {
                             let picture = Picture::for_paintable(&paintable);
+                            let gate_for = |id: &str, role| WARM_CAMERAS.with(|pool| {
+                                pool.borrow().get(&(id.to_owned(), role)).map(|entry| entry.audio.clone())
+                            });
+                            let audio = cell.audio_enabled.then(|| {
+                                let gate = std::rc::Rc::new(RefCell::new(gate_for(cam_id, badge)));
+                                let mapped = gate.clone();
+                                picture.connect_map(move |_| {
+                                    if let Some(gate) = mapped.borrow().as_ref() { gate.listen(true); }
+                                });
+                                let hidden = gate.clone();
+                                picture.connect_unmap(move |_| {
+                                    if let Some(gate) = hidden.borrow().as_ref() { gate.listen(false); }
+                                });
+                                gate
+                            });
                             picture.set_content_fit(match cell.fit.as_str() {
                                 "contain" => gtk::ContentFit::Contain,
                                 "fill" => gtk::ContentFit::Fill,
@@ -2551,6 +2567,14 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
                                             }
                                         });
                                         if let Some(picture) = picture_weak.upgrade() {
+                                            if let Some(gate) = &audio {
+                                                let next = gate_for(&camera_id, badge);
+                                                if picture.is_mapped() {
+                                                    if let Some(old) = gate.borrow().as_ref() { old.listen(false); }
+                                                    if let Some(new) = &next { new.listen(true); }
+                                                }
+                                                gate.replace(next);
+                                            }
                                             picture.set_paintable(Some(&paintable));
                                         }
                                         if let Some(label) = badge_weak.upgrade() {
@@ -2770,6 +2794,7 @@ fn apply_operator_overrides(display_id: &str, layout: &mut crate::bundle::Bundle
             fit: "cover".to_string(),
             smart_url: None,
             web_actions: None,
+            audio_enabled: false,
             web_permissions: None,
             local_storage: None,
             input_options: None,
@@ -3640,12 +3665,14 @@ fn ensure_warm(
         return Some((paintable, desired_badge, status));
     }
 
+    let audio = crate::live_media::AudioGate::default();
     let (pipe, sink, last_buffer, status, pipeline_stats, bus_watch) =
         pipeline::create_camera_pipeline(
             &cam.name,
             &uri,
             cam.playback_username.as_deref(),
             playback_password.as_deref(),
+            audio.clone(),
         )?;
     let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
     pipeline::play(&pipe);
@@ -3654,6 +3681,7 @@ fn ensure_warm(
         w.borrow_mut().insert(
             key,
             PipelineEntry {
+                audio,
                 _bus_watch: bus_watch,
                 pipeline: pipe,
                 paintable: paintable.clone(),
@@ -3731,7 +3759,11 @@ fn web_event_meta(
         view_id: cell.view_id.clone(),
         entity_id: cell.entity_id.clone(),
         actions: resolved_web_actions(cell),
-        web_permissions: cell.web_permissions.clone(),
+        web_permissions: Some({
+            let mut policy = cell.web_permissions.clone().unwrap_or_default();
+            policy.audio &= cell.audio_enabled;
+            policy
+        }),
     }
 }
 

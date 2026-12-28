@@ -380,6 +380,7 @@ export function rowToEntity(r: Row): Entity {
     id: s(r["id"]),
     name: s(r["name"]),
     type: s(r["type"]) as EntityType,
+    iptv_url_encrypted: sn(r["iptv_url_encrypted"]),
     description: sn(r["description"]),
     camera_id: sn(r["camera_id"]),
     html_content: sn(r["html_content"]),

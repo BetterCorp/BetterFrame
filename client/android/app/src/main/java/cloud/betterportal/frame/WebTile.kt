@@ -199,9 +199,15 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
             web.isFocusableInTouchMode = interactive
             if (!interactive) web.setOnTouchListener { _, _ -> true }
             val documentStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-            // Assigned signage must start without a gesture. The script mutes HTML media;
-            // arbitrary third-party WebAudio is not a platform-enforced mute boundary.
-            web.settings.mediaPlaybackRequiresUserGesture = !documentStart
+            val audio = content.optBoolean("allowAudio")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+                WebViewCompat.setAudioMuted(web, !audio)
+            } else if (!audio) {
+                destroyBrowser()
+                status.text = "Update Android System WebView for muted playback"
+                return
+            }
+            web.settings.mediaPlaybackRequiresUserGesture = false
             if (!documentStart && storage.length() > 0) {
                 destroyBrowser()
                 status.text = "Update Android System WebView to use this signage player"
@@ -217,12 +223,6 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                   if (Array.isArray(previous)) previous.forEach(k => { if (!(k in assigned)) localStorage.removeItem(k); });
                   Object.keys(assigned).forEach(k => localStorage.setItem(k, assigned[k]));
                   localStorage.setItem('__bfAssignedKeys', JSON.stringify(Object.keys(assigned)));
-                  function mute(el) { if (el instanceof HTMLMediaElement) { el.defaultMuted = true; el.muted = true; el.volume = 0; } }
-                  function scan(root) { mute(root); if (root.querySelectorAll) root.querySelectorAll('video,audio').forEach(mute); }
-                  document.addEventListener('volumechange', e => mute(e.target), true);
-                  new MutationObserver(records => records.forEach(r => r.addedNodes.forEach(scan))).observe(document, {childList:true, subtree:true});
-                  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => scan(document), {once:true});
-                  else scan(document);
                 })();
             """.trimIndent()
             if (documentStart) WebViewCompat.addDocumentStartJavaScript(web, script, setOf(initialOrigin))

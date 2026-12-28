@@ -303,7 +303,7 @@ and [background activity restrictions](https://developer.android.com/guide/compo
   advice to reduce stream quality or camera count.
 - RTSP H.264 over TCP. Known H.265 streams are rejected; untagged streams are
   attempted and may fail. Expanded cameras prefer main streams and fall back to
-  substreams. Camera audio is muted.
+  substreams. Camera and IPTV audio is muted unless enabled on the layout block.
 - Web cells sharing an origin must have matching assigned browser-storage
   settings. The first visible configuration wins; a conflicting cell shows a
   session-configuration message and can be expanded individually. Compatible

@@ -1178,4 +1178,10 @@ export const TENANT_MIGRATIONS: readonly string[] = [
     reported_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
 
+  `ALTER TABLE entities DROP CONSTRAINT IF EXISTS entities_type_check,
+    ADD CONSTRAINT entities_type_check CHECK(type IN ('camera','html','web','dashboard','ablesign','iptv')),
+    ADD COLUMN iptv_url_encrypted TEXT, ADD COLUMN iptv_key TEXT UNIQUE`,
+  `CREATE TABLE iptv_sources (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, catalogue_encrypted TEXT NOT NULL
+  )`,
 ];

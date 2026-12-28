@@ -4,6 +4,8 @@ pub use betterframe_client_core as core;
 pub use core::bundle;
 mod network;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod live_media;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod desktop_hostnames;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod native_hostname_resolver;

@@ -70,6 +70,7 @@ pub fn create_camera_pipeline(
     rtsp_uri: &str,
     username: Option<&str>,
     password: Option<&str>,
+    audio: crate::live_media::AudioGate,
 ) -> Option<(
     Pipeline,
     Element,
@@ -96,29 +97,13 @@ pub fn create_camera_pipeline(
         .unwrap()
         .insert(pipeline_name.clone(), Arc::downgrade(&stats));
 
-    let mut builder = gst::ElementFactory::make("rtspsrc")
-        .property("location", rtsp_uri)
-        .property("latency", 300u32)
-        .property_from_str("protocols", "tcp");
-    if let Some(value) = username.filter(|value| !value.is_empty()) {
-        builder = builder.property("user-id", value);
-    }
-    if let Some(value) = password.filter(|value| !value.is_empty()) {
-        builder = builder.property("user-pw", value);
-    }
-    let src = builder
-        .build()
-        .map_err(|error| error!("[{pipeline_name}] rtspsrc: {error}"))
-        .ok()?;
-    let decode = gst::ElementFactory::make("decodebin")
-        .build()
-        .map_err(|error| error!("[{pipeline_name}] decodebin: {error}"))
-        .ok()?;
+    let decode = crate::live_media::video_decoder(&pipeline, rtsp_uri, username, password, audio)
+        .map_err(|e| error!("[{pipeline_name}] source: {e}")).ok()?;
     let sink = gst::ElementFactory::make("gtk4paintablesink")
         .build()
         .map_err(|error| error!("[{pipeline_name}] gtk4paintablesink: {error}"))
         .ok()?;
-    pipeline.add_many([&src, &decode, &sink]).ok()?;
+    pipeline.add(&sink).ok()?;
 
     if let Ok(bin) = decode.clone().downcast::<gst::Bin>() {
         let decoder_stats = stats.clone();
@@ -137,30 +122,6 @@ pub fn create_camera_pipeline(
             }
         });
     }
-
-    let decode_weak = decode.downgrade();
-    let source_name = pipeline_name.clone();
-    src.connect_pad_added(move |_, pad| {
-        let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
-        let caps_text = caps.to_string();
-        if !caps_text.contains("media=(string)video")
-            && !caps_text.contains("encoding-name=(string)H26")
-        {
-            return;
-        }
-        let Some(decode) = decode_weak.upgrade() else {
-            return;
-        };
-        let Some(sink_pad) = decode.static_pad("sink") else {
-            return;
-        };
-        if !sink_pad.is_linked() {
-            match pad.link(&sink_pad) {
-                Ok(_) => info!("[{source_name}] RTSP video linked"),
-                Err(error) => error!("[{source_name}] RTSP link failed: {error:?}"),
-            }
-        }
-    });
 
     // Pad linking can succeed before runtime format negotiation. Only bypass
     // videoconvert for an explicit zero-copy memory type; software decoder YUV
@@ -242,6 +203,7 @@ pub fn create_camera_pipeline(
     });
 
     let status = Arc::new(AtomicU8::new(STATUS_OK));
+    let http = rtsp_uri.starts_with("http");
     let bus_name = pipeline_name.clone();
     let bus_status = status.clone();
     let bus_stats = stats.clone();
@@ -250,6 +212,11 @@ pub fn create_camera_pipeline(
         .add_watch_local(move |_, message| {
             use gst::MessageView;
             match message.view() {
+                MessageView::Error(_) if http => {
+                    error!("[{bus_name}] HTTP stream failed");
+                    bus_status.store(STATUS_ERROR, Ordering::Relaxed);
+                }
+                MessageView::Warning(_) if http => warn!("[{bus_name}] HTTP stream warning"),
                 MessageView::Error(error) => {
                     error!(
                         "[{bus_name}] pipeline error: {} ({:?})",
@@ -290,7 +257,7 @@ pub fn create_camera_pipeline(
         });
     }
 
-    info!("[{pipeline_name}] pipeline created for {rtsp_uri}");
+    info!("[{pipeline_name}] pipeline created");
     Some((pipeline, sink, last_buffer, status, stats, Box::new(guard)))
 }
 

@@ -13,7 +13,7 @@ export type StreamSelector = "auto" | "main" | "sub";
 export type StreamPolicy = "auto" | "always_main" | "always_sub";
 export type LayoutPriority = "hot" | "normal" | "cold";
 export type CellContentType = "none" | "camera" | "web" | "html" | "ablesign";
-export type EntityType = "camera" | "html" | "web" | "dashboard" | "ablesign";
+export type EntityType = "iptv" | "camera" | "html" | "web" | "dashboard" | "ablesign";
 export type IoBoxHardwareVariant = "wifi" | "ethernet";
 export type IoBoxRouteMode = "unknown" | "direct" | "proxy" | "server" | "offline";
 export type IoBoxPortKind =
@@ -140,6 +140,7 @@ export interface IoBoxFirmwareRelease {
 }
 
 export interface Entity {
+  iptv_url_encrypted?: string | null;
   id: string;
   name: string;
   type: EntityType;

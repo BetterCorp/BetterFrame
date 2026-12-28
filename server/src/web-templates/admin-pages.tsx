@@ -1010,6 +1010,7 @@ function entityBadge(type: string) {
 }
 
 function entityDetail(e: Entity): string {
+  if (e.type === "iptv") return e.description || "Live stream";
   if (e.type === "camera") return e.camera_id ? `cam #${String(e.camera_id)}` : "—";
   if (e.type === "web") return e.web_url ?? "—";
   if (e.type === "html") return e.html_content ? `${e.html_content.slice(0, 80)}…` : "—";
@@ -1028,6 +1029,7 @@ export function EntitiesPage(props: EntitiesPageProps) {
           <form method="post" action="/admin/entities/sync-dashboards" style="display:inline">
             <button type="submit" class="btn btn-ghost">Sync Dashboards</button>
           </form>
+          <a href="/admin/iptv" class="btn">IPTV channels</a>
           <a href="/admin/entities/new" class="btn btn-primary">New Entity</a>
         </div>
       </div>
@@ -3288,6 +3290,7 @@ export function renderCellSidebar(
             ))}
           </select>
           <div class="form-hint" style="font-size:0.7rem">
+            <a href="/admin/iptv" class="btn">IPTV channels</a>
             <a href="/admin/entities/new">+ New entity</a>
           </div>
         </div>
@@ -3301,6 +3304,11 @@ export function renderCellSidebar(
           </select>
         </div>
 
+        <div class="form-group">
+          <input type="hidden" name="audio_present" value="1" />
+          <label><input type="checkbox" name="audio" value="1" checked={c.options?.["audio"] === true} /> Play audio</label>
+          <div class="form-hint">Muted by default. Web content also requires the entity’s Sound permission.</div>
+        </div>
         <div class="form-group">
           <label>Fit</label>
           <select name="fit" class="form-input">

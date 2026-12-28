@@ -57,13 +57,21 @@ pub(crate) fn active_routes() -> HostnameRoutes {
     CONTENT_NETWORK.lock().ok().and_then(|state| state.as_ref().map(|state| state.routes.clone())).unwrap_or_default()
 }
 
-pub(crate) fn camera_hostname(pipeline: &gstreamer::Pipeline) -> Option<String> {
+pub(crate) fn stream_routes_changed(
+    pipeline: &gstreamer::Pipeline,
+    previous: &HostnameRoutes,
+    next: &HostnameRoutes,
+) -> bool {
     use gstreamer::prelude::*;
-    // uridecodebin3 is a bin. Its underlying source may not exist during preroll.
-    if let Some(http) = pipeline.by_name(crate::live_media::HTTP_SOURCE) {
-        let uri = http.property::<Option<String>>("uri")?;
-        return url::Url::parse(&uri).ok()?.host_str().map(str::to_string);
-    }
+    if previous == next { return false; }
+    // Redirects, HLS variants and segments can use hosts absent from the initial URI.
+    // GStreamer owns those connections, so recreate them on any effective route change.
+    if pipeline.by_name(crate::live_media::HTTP_SOURCE).is_some() { return true; }
+    rtsp_hostname(pipeline).is_some_and(|host| previous.destination(&host) != next.destination(&host))
+}
+
+fn rtsp_hostname(pipeline: &gstreamer::Pipeline) -> Option<String> {
+    use gstreamer::prelude::*;
     let source = pipeline.iterate_sources().into_iter()
         .filter_map(Result::ok)
         .find(|element| element.factory().is_some_and(|factory| factory.name() == "rtspsrc"))?;

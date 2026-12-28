@@ -1384,7 +1384,7 @@ fn maybe_refresh_onvif(server_url: &str, kiosk_key: &str) {
 /// per display. Safe to call multiple times — installs at most once.
 fn refresh_content_network() {
     use crate::core::hostname_policy::HostnameRoutes;
-    use crate::desktop_hostnames::{active_routes, camera_hostname, proxy_address};
+    use crate::desktop_hostnames::{active_routes, proxy_address, stream_routes_changed};
     thread_local! {
         static APPLIED_PROXY: Cell<Option<std::net::SocketAddr>> = const { Cell::new(None) };
         static APPLIED_ROUTES: RefCell<HostnameRoutes> = RefCell::new(HostnameRoutes::default());
@@ -1410,8 +1410,7 @@ fn refresh_content_network() {
         let old_routes = previous.replace(routes.clone());
         WARM_CAMERAS.with(|cameras| {
             for entry in cameras.borrow().values() {
-                let Some(hostname) = camera_hostname(&entry.pipeline) else { continue; };
-                if old_routes.destination(&hostname) != routes.destination(&hostname) {
+                if stream_routes_changed(&entry.pipeline, &old_routes, &routes) {
                     pipeline::restart(&entry.pipeline, &entry.last_buffer_at, &entry.stream_status, &entry.pipeline_stats);
                 }
             }

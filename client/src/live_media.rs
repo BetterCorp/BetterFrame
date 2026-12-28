@@ -128,16 +128,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn http_streams_participate_in_desktop_hostname_refresh() {
+    fn desktop_refresh_covers_secondary_http_hosts_and_targets_rtsp() {
+        use crate::core::hostname_policy::{HostnamePolicy, HostnameRule, HostnameRuleKind};
+        use crate::desktop_hostnames::stream_routes_changed;
         gst::init().unwrap();
+        let routes = |ip: &str| HostnamePolicy {
+            revision: "a".repeat(64),
+            rules: vec![HostnameRule {
+                hostname: "segments.example.test".into(),
+                kind: HostnameRuleKind::Ip,
+                value: ip.into(),
+            }],
+        }.routes().unwrap();
+        let old = routes("192.0.2.1");
+        let new = routes("192.0.2.2");
         for scheme in ["http", "https"] {
             let pipeline = gst::Pipeline::new();
             let uri = format!("{scheme}://live.example.test:8080/channel.m3u8");
             video_decoder(&pipeline, &uri, None, None, AudioGate::default()).unwrap();
-            assert_eq!(
-                crate::desktop_hostnames::camera_hostname(&pipeline).as_deref(),
-                Some("live.example.test")
-            );
+            assert!(!stream_routes_changed(&pipeline, &old, &old));
+            assert!(stream_routes_changed(&pipeline, &old, &new));
+        }
+        for (host, changed) in [("live.example.test", false), ("segments.example.test", true)] {
+            let pipeline = gst::Pipeline::new();
+            let uri = format!("rtsp://{host}/live");
+            video_decoder(&pipeline, &uri, None, None, AudioGate::default()).unwrap();
+            assert_eq!(stream_routes_changed(&pipeline, &old, &new), changed);
         }
     }
 

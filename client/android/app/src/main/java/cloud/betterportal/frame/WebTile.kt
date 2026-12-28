@@ -188,7 +188,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 javaScriptCanOpenWindowsAutomatically = false
                 setSupportMultipleWindows(false)
-                // Enabled below only when a document-start mute script is available.
+                // Configure playback below after detecting WebView features.
                 mediaPlaybackRequiresUserGesture = true
                 cacheMode = WebSettings.LOAD_DEFAULT
                 // Keep default offscreen preraster disabled: extra raster tiles consume
@@ -200,14 +200,15 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
             if (!interactive) web.setOnTouchListener { _, _ -> true }
             val documentStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
             val audio = content.optBoolean("allowAudio")
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
-                WebViewCompat.setAudioMuted(web, !audio)
-            } else if (!audio) {
-                destroyBrowser()
-                status.text = "Update Android System WebView for muted playback"
-                return
+            val nativeMute = WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)
+            val legacyMute = !nativeMute && !audio
+            if (nativeMute) WebViewCompat.setAudioMuted(web, !audio)
+            // Without early injection, keep the original gesture guard against sound before commit.
+            web.settings.mediaPlaybackRequiresUserGesture = legacyMute && !documentStart
+            if (legacyMute && documentStart) {
+                // Only this static media policy may run in third-party frames.
+                WebViewCompat.addDocumentStartJavaScript(web, legacyMediaPolicy, setOf("*"))
             }
-            web.settings.mediaPlaybackRequiresUserGesture = false
             if (!documentStart && storage.length() > 0) {
                 destroyBrowser()
                 status.text = "Update Android System WebView to use this signage player"
@@ -247,6 +248,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                 }
                 override fun onPageCommitVisible(view: WebView, url: String?) {
                     if (released || browser !== view || failedNavigation != null) return
+                    if (legacyMute && !documentStart) view.evaluateJavascript(legacyMediaPolicy, null)
                     pageVisible = true
                     // A document can paint well before all resources finish. Reveal it
                     // so provider-specific download progress and controls stay usable.
@@ -268,6 +270,7 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
                         pageFinished = true
                         finishLoadingIfReady(view)
                     }
+                    if (legacyMute && !documentStart) view.evaluateJavascript(legacyMediaPolicy, null)
                     if (!documentStart && origin(url ?: "") == initialOrigin) view.evaluateJavascript(script, null)
                 }
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -396,6 +399,44 @@ class WebTile(context: Context, cell: JSONObject, private val onActivity: () -> 
     }
 
     companion object {
+        // Best effort on older WebViews. Never inject storage or credentials here.
+        private val legacyMediaPolicy = """
+            (() => {
+              if (window.__bfSilent) return;
+              window.__bfSilent = true;
+              function mute(el) {
+                if (!(el instanceof HTMLMediaElement)) return;
+                if (!el.muted) el.muted = true;
+                if (!el.defaultMuted) el.defaultMuted = true;
+                if (el.volume !== 0) el.volume = 0;
+              }
+              // Detached media and shadow roots do not bubble events to document.
+              const play = HTMLMediaElement.prototype.play;
+              HTMLMediaElement.prototype.play = function(...args) {
+                mute(this);
+                this.addEventListener('volumechange', enforce);
+                return play.apply(this, args);
+              };
+              function enforce(e) { mute(e.target); }
+              function scan(root) {
+                mute(root);
+                if (root.querySelectorAll) root.querySelectorAll('video,audio').forEach(mute);
+              }
+              document.addEventListener('volumechange', e => mute(e.target), true);
+              document.addEventListener('play', e => mute(e.target), true);
+              new MutationObserver(records => records.forEach(r => r.addedNodes.forEach(scan)))
+                .observe(document, {childList:true, subtree:true});
+              scan(document);
+              for (const key of ['AudioContext', 'webkitAudioContext']) {
+                const Base = window[key];
+                if (Base) window[key] = class extends Base {
+                  constructor(...args) { super(...args); this.suspend().catch(() => {}); }
+                  resume() { return Promise.resolve(); }
+                };
+              }
+            })();
+        """.trimIndent()
+
         fun origin(url: String): String? = runCatching {
             val uri = Uri.parse(url)
             val scheme = uri.scheme?.lowercase()

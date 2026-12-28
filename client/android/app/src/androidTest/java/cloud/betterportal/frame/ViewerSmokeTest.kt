@@ -122,9 +122,12 @@ class ViewerSmokeTest {
                 val response = AtomicReference<String>()
                 val complete = CountDownLatch(1)
                 instrumentation.runOnMainSync {
-                    assertTrue(androidx.webkit.WebViewCompat.isAudioMuted(browser.get()))
+                    val nativeMute = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MUTE_AUDIO)
+                    if (nativeMute) assertTrue(androidx.webkit.WebViewCompat.isAudioMuted(browser.get()))
                     browser.get().evaluateJavascript("""
                         (function() {
+                        const detached = new Audio();
+                        if (!$nativeMute) detached.play().catch(() => {});
                         var target = document.getElementById('touch-target');
                         var bounds = target ? target.getBoundingClientRect() : {left:0,top:0,width:0,height:0};
                         var x = bounds.left + bounds.width / 2;
@@ -135,7 +138,8 @@ class ViewerSmokeTest {
                           origin: location.origin,
                           touchTargetReady: (document.elementFromPoint(x, y) || {}).id === 'touch-target',
                           storageReady: (function() { try { return localStorage.getItem('html-test') === 'ready'; } catch (_) { return false; } })(),
-                          mediaReady: !!document.getElementById('signage')
+                          mediaReady: !!document.getElementById('signage') &&
+                            ($nativeMute || (detached.muted && document.getElementById('signage').muted))
                         });
                         })()
                     """.trimIndent()) {

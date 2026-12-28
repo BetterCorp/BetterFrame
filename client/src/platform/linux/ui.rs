@@ -112,6 +112,7 @@ const STALL_THRESHOLD_MS: u64 = 15_000;
 const HEAL_THRESHOLD_MS: u64 = 45_000;
 
 struct PipelineEntry {
+    audio: crate::live_media::AudioGate,
     _bus_watch: Box<dyn std::any::Any>,
     pipeline: gstreamer::Pipeline,
     paintable: gtk::gdk::Paintable,
@@ -1383,7 +1384,7 @@ fn maybe_refresh_onvif(server_url: &str, kiosk_key: &str) {
 /// per display. Safe to call multiple times — installs at most once.
 fn refresh_content_network() {
     use crate::core::hostname_policy::HostnameRoutes;
-    use crate::desktop_hostnames::{active_routes, camera_hostname, proxy_address};
+    use crate::desktop_hostnames::{active_routes, proxy_address, stream_routes_changed};
     thread_local! {
         static APPLIED_PROXY: Cell<Option<std::net::SocketAddr>> = const { Cell::new(None) };
         static APPLIED_ROUTES: RefCell<HostnameRoutes> = RefCell::new(HostnameRoutes::default());
@@ -1409,8 +1410,7 @@ fn refresh_content_network() {
         let old_routes = previous.replace(routes.clone());
         WARM_CAMERAS.with(|cameras| {
             for entry in cameras.borrow().values() {
-                let Some(hostname) = camera_hostname(&entry.pipeline) else { continue; };
-                if old_routes.destination(&hostname) != routes.destination(&hostname) {
+                if stream_routes_changed(&entry.pipeline, &old_routes, &routes) {
                     pipeline::restart(&entry.pipeline, &entry.last_buffer_at, &entry.stream_status, &entry.pipeline_stats);
                 }
             }
@@ -2457,6 +2457,21 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
                             ensure_warm(cam_id, cam, selector, area)
                         {
                             let picture = Picture::for_paintable(&paintable);
+                            let gate_for = |id: &str, role| WARM_CAMERAS.with(|pool| {
+                                pool.borrow().get(&(id.to_owned(), role)).map(|entry| entry.audio.clone())
+                            });
+                            let audio = cell.audio_enabled.then(|| {
+                                let gate = std::rc::Rc::new(RefCell::new(gate_for(cam_id, badge)));
+                                let mapped = gate.clone();
+                                picture.connect_map(move |_| {
+                                    if let Some(gate) = mapped.borrow().as_ref() { gate.listen(true); }
+                                });
+                                let hidden = gate.clone();
+                                picture.connect_unmap(move |_| {
+                                    if let Some(gate) = hidden.borrow().as_ref() { gate.listen(false); }
+                                });
+                                gate
+                            });
                             picture.set_content_fit(match cell.fit.as_str() {
                                 "contain" => gtk::ContentFit::Contain,
                                 "fill" => gtk::ContentFit::Fill,
@@ -2551,6 +2566,14 @@ fn render_layout_inner(display_id: &str, layout_id: &str, preserve_override: boo
                                             }
                                         });
                                         if let Some(picture) = picture_weak.upgrade() {
+                                            if let Some(gate) = &audio {
+                                                let next = gate_for(&camera_id, badge);
+                                                if picture.is_mapped() {
+                                                    if let Some(old) = gate.borrow().as_ref() { old.listen(false); }
+                                                    if let Some(new) = &next { new.listen(true); }
+                                                }
+                                                gate.replace(next);
+                                            }
                                             picture.set_paintable(Some(&paintable));
                                         }
                                         if let Some(label) = badge_weak.upgrade() {
@@ -2770,6 +2793,7 @@ fn apply_operator_overrides(display_id: &str, layout: &mut crate::bundle::Bundle
             fit: "cover".to_string(),
             smart_url: None,
             web_actions: None,
+            audio_enabled: false,
             web_permissions: None,
             local_storage: None,
             input_options: None,
@@ -2781,6 +2805,7 @@ fn apply_operator_overrides(display_id: &str, layout: &mut crate::bundle::Bundle
         cell.row_span = 1;
         cell.col_span = 1;
         // A fullscreen operator camera is unbound to the first layout block.
+        cell.audio_enabled = false;
         cell.overlay_html = None;
         cell.content_type = "camera".to_string();
         cell.camera_id = Some(focus.camera_id);
@@ -3640,12 +3665,14 @@ fn ensure_warm(
         return Some((paintable, desired_badge, status));
     }
 
+    let audio = crate::live_media::AudioGate::default();
     let (pipe, sink, last_buffer, status, pipeline_stats, bus_watch) =
         pipeline::create_camera_pipeline(
             &cam.name,
             &uri,
             cam.playback_username.as_deref(),
             playback_password.as_deref(),
+            audio.clone(),
         )?;
     let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
     pipeline::play(&pipe);
@@ -3654,6 +3681,7 @@ fn ensure_warm(
         w.borrow_mut().insert(
             key,
             PipelineEntry {
+                audio,
                 _bus_watch: bus_watch,
                 pipeline: pipe,
                 paintable: paintable.clone(),
@@ -3731,7 +3759,11 @@ fn web_event_meta(
         view_id: cell.view_id.clone(),
         entity_id: cell.entity_id.clone(),
         actions: resolved_web_actions(cell),
-        web_permissions: cell.web_permissions.clone(),
+        web_permissions: Some({
+            let mut policy = cell.web_permissions.clone().unwrap_or_default();
+            policy.audio &= cell.audio_enabled;
+            policy
+        }),
     }
 }
 
@@ -4048,7 +4080,9 @@ pub fn test_overlay_refresh() {
         st.fullscreen_override = Some(FocusOverride { camera_id:"other-camera".into(), stream:"main".into(), generation:1 });
     });
     let mut fullscreen = layout.clone();
+    fullscreen.cells[0].audio_enabled = true;
     apply_operator_overrides("overlay-test", &mut fullscreen);
+    assert!(!fullscreen.cells[0].audio_enabled, "unbound operator cameras start silent");
     assert_eq!(fullscreen.cells[0].camera_id.as_deref(), Some("other-camera"));
     assert!(fullscreen.cells[0].overlay_html.is_none());
     assert!(layout.cells[0].overlay_html.is_some(), "operator overrides must retain configured block data for restore");

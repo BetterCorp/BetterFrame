@@ -1,3 +1,4 @@
+import { registerIptvRoutes } from "./routes-iptv.js";
 import { webPermissionsForm } from "../../shared/web-permissions.js";
 import { registerWebActionRoutes } from "./routes-web-actions.js";
 import { parseWebActions, webActionsFormDraft } from "../../shared/web-actions.js";
@@ -741,6 +742,7 @@ async function shiftCellsForInsertion(
 }
 
 export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
+  registerIptvRoutes(app, deps, notifyKiosks);
   registerWebActionRoutes(app, deps);
   registerOverlayRoutes(app, deps);
   registerSimpleVmsAdminRoutes(app, deps);
@@ -1961,6 +1963,7 @@ export function registerAdminRoutes(app: H3, deps: AdminDeps): void {
 
     // stream_selector + spans + fit are still settable on the cell.
     const dimsPatch: Record<string, unknown> = {};
+    if (body?.["audio_present"] === "1") await deps.repo.updateLayoutCellOption(cellId, "audio", body["audio"] === "1");
     if (webActions !== undefined) await deps.repo.updateLayoutCellOption(cellId, "web_actions", webActions);
     const streamSelector = body?.["stream_selector"];
     if (streamSelector === "auto" || streamSelector === "main" || streamSelector === "sub") {

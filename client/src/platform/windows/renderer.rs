@@ -529,26 +529,34 @@ fn create_webview(hwnd: HWND, spec: &WebCellSpec, state: &ClientState) -> Result
                             .map_err(|error| error.to_string())?,
                     );
                     authenticated_load = Some((url, headers));
-                } else if routing.is_none() {
-                    builder = builder.with_url(url);
                 }
-            } else if routing.is_none() {
-                builder = builder.with_url(url);
             }
-        } else if let Some(html) = &spec.html {
-            if routing.is_none() { builder = builder.with_html(html); }
-        } else {
+        } else if spec.html.is_none() {
             return Err("web cell has no URL or HTML".to_string());
         }
         let view = builder
             .build_as_child(&NativeWindowHandle(hwnd))
             .map_err(|error| error.to_string())?;
+        // Mute the whole browsing context, including embedded frames and Web Audio.
+        use windows::core::Interface;
+        let audible = spec.cell.as_ref().is_some_and(|cell| cell.audio_enabled
+            && cell.web_permissions.as_ref().is_none_or(|p| p.audio));
+        if !audible { unsafe {
+            view.controller().CoreWebView2()
+                .and_then(|core| core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8>())
+                .and_then(|core| core.SetIsMuted(true))
+                .map_err(|error| format!("Update WebView2 for muted playback: {error}"))?;
+        } }
         if spec.overlay { raise_overlay(&view); }
         let mut entry = super::web_runtime::Entry::new(view, events, spec.cell.as_ref(), &spec.layout, &spec.display, state, spec.bounds);
         if let Some(routing) = routing {
             entry.defer_hostname_load(routing, spec.url.clone(), spec.html.clone(), authenticated_load.map(|(_, headers)| headers));
         } else if let Some((url, headers)) = authenticated_load {
             entry.load_url_with_headers(url, headers).map_err(|error| error.to_string())?;
+        } else if let Some(url) = &spec.url {
+            entry.load_url(url).map_err(|error| error.to_string())?;
+        } else if let Some(html) = &spec.html {
+            entry.load_html(html).map_err(|error| error.to_string())?;
         }
         Ok(entry)
     })
@@ -925,6 +933,7 @@ pub(super) fn sync_camera_pipelines(
             camera.playback_username.as_deref(),
             password.as_deref(),
             target,
+            cell.audio_enabled,
         ) {
             Ok(pipeline) => {
                 pipelines.insert(key, pipeline);
@@ -948,22 +957,12 @@ pub(super) fn create_windows_camera_pipeline(
     username: Option<&str>,
     password: Option<&str>,
     target: RECT,
+    audible: bool,
 ) -> Result<CameraPipeline, String> {
     let pipeline = gstreamer::Pipeline::new();
-    let mut source_builder = gstreamer::ElementFactory::make("rtspsrc")
-        .property("location", uri)
-        .property("latency", 300u32)
-        .property_from_str("protocols", "tcp");
-    if let Some(username) = username.filter(|value| !value.is_empty()) {
-        source_builder = source_builder.property("user-id", username);
-    }
-    if let Some(password) = password.filter(|value| !value.is_empty()) {
-        source_builder = source_builder.property("user-pw", password);
-    }
-    let source = source_builder.build().map_err(|error| error.to_string())?;
-    let decode = gstreamer::ElementFactory::make("decodebin")
-        .build()
-        .map_err(|error| error.to_string())?;
+    let audio = crate::live_media::AudioGate::default();
+    if audible { audio.listen(true); }
+    let decode = crate::live_media::video_decoder(&pipeline, uri, username, password, audio)?;
     let sink = gstreamer::ElementFactory::make("d3d11videosink")
         .property("sync", false)
         .build()
@@ -971,24 +970,9 @@ pub(super) fn create_windows_camera_pipeline(
             "d3d11videosink is unavailable; install the GStreamer MSVC runtime".to_string()
         })?;
     pipeline
-        .add_many([&source, &decode, &sink])
+        .add(&sink)
         .map_err(|error| error.to_string())?;
 
-    let decode_weak = decode.downgrade();
-    source.connect_pad_added(move |_, pad| {
-        let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
-        if !caps.to_string().contains("media=(string)video") {
-            return;
-        }
-        let Some(decode) = decode_weak.upgrade() else {
-            return;
-        };
-        if let Some(target) = decode.static_pad("sink") {
-            if !target.is_linked() {
-                let _ = pad.link(&target);
-            }
-        }
-    });
     let sink_weak = sink.downgrade();
     decode.connect_pad_added(move |_, pad| {
         let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));

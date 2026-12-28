@@ -105,8 +105,9 @@ pub(super) fn refresh(server: &str) -> Result<(), String> {
         crate::desktop_hostnames::apply(&policy, server, false)?;
         if let Some(registry) = CAMERA_PIPELINES.get() {
             registry.lock().unwrap().retain(|_, entry| {
-                let Some(hostname) = crate::desktop_hostnames::camera_hostname(&entry.pipeline) else { return true; };
-                if current.destination(&hostname) == next.destination(&hostname) { return true; }
+                if !crate::desktop_hostnames::stream_routes_changed(&entry.pipeline, &current, &next) {
+                    return true;
+                }
                 let _ = entry.pipeline.set_state(gstreamer::State::Null);
                 false
             });

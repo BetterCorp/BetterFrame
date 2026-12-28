@@ -14,6 +14,7 @@ pub fn web_cell_key(display_id: &str, layout_id: &str, cell: &BundleCell) -> Str
         "html": cell.html_content,
         "smart_url": cell.smart_url,
         "web_permissions": cell.web_permissions,
+        "audio_enabled": cell.audio_enabled,
         "web_actions_revision": cell.web_actions.as_ref().map(|config| &config.revision),
         "local_storage": cell.local_storage,
         "input_options": cell.input_options,

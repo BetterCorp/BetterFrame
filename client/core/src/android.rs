@@ -58,6 +58,8 @@ pub struct RenderCell {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraSource {
+    pub allow_audio: bool,
+    pub iptv: bool,
     pub id: String,
     pub uri: String,
     pub fallback_uri: Option<String>,
@@ -188,6 +190,8 @@ pub fn render_plan(
                             pick_stream(camera, false, Some("sub")).filter(|sub| *sub != uri);
                         output.kind = "camera";
                         output.camera = Some(CameraSource {
+                            allow_audio: cell.audio_enabled,
+                            iptv: camera.cam_type == "iptv",
                             id: camera.id.clone(),
                             uri,
                             fallback_uri: fallback,
@@ -241,7 +245,7 @@ pub fn render_plan(
                         origin,
                         local_storage: cell.local_storage.clone().unwrap_or_default(),
                         interactive: true,
-                        allow_audio: false,
+                        allow_audio: cell.audio_enabled && cell.web_permissions.as_ref().is_none_or(|p| p.audio),
                     });
                 }
             }
@@ -409,6 +413,12 @@ pub fn resolve_web_url(value: &str, server_url: &str) -> Option<String> {
     valid_web_reference(&url).then_some(url)
 }
 fn pick_stream(camera: &BundleCamera, expanded: bool, selector: Option<&str>) -> Option<String> {
+    if camera.cam_type == "iptv" {
+        return camera.streams.iter().find(|s| {
+            valid_rtsp(&s.rtsp_uri) || (valid_web_reference(&s.rtsp_uri)
+                && Url::parse(&s.rtsp_uri).is_ok())
+        }).map(|s| s.rtsp_uri.clone());
+    }
     let compatible: Vec<_> = camera
         .streams
         .iter()
@@ -730,6 +740,22 @@ mod tests {
             hevc_only.cells[0].camera.as_ref().unwrap().uri,
             "rtsp://camera/sub"
         );
+    }
+
+    #[test]
+    fn iptv_and_web_audio_require_block_opt_in() {
+        let mut f = fixture();
+        f["cameras"][0]["type"] = json!("iptv");
+        f["cameras"][0]["streams"][0]["rtsp_uri"] = json!("https://example.test/live.m3u8");
+        let cells = &mut f["displays"][0]["layouts"][0]["cells"];
+        cells[0]["audio_enabled"] = json!(true);
+        cells[1]["audio_enabled"] = json!(true);
+        let p = plan(f, None, None);
+        let channel = p.cells[0].camera.as_ref().unwrap();
+        assert_eq!(channel.uri, "https://example.test/live.m3u8");
+        assert!(channel.iptv && channel.allow_audio);
+        assert!(p.cells[1].web.as_ref().unwrap().allow_audio);
+        assert!(!p.cells[2].camera.as_ref().unwrap().allow_audio);
     }
 
     #[test]

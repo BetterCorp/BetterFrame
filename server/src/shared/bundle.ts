@@ -87,6 +87,7 @@ export interface BundleCamera {
 }
 
 export interface BundleCell {
+  audio_enabled?: boolean;
   web_actions?: BundleWebActions;
   web_permissions?: WebPermissions;
   overlay_html?: string;
@@ -339,6 +340,9 @@ export async function generateBundle(
       groups: Object.fromEntries(Object.entries(config.groups).map(([name,steps]) => [name,encryptSteps(steps)])) };
   }
 
+  // Reuse the native video tile and its decoder budget. Only selected channels
+  // resolved for this kiosk are materialised, never the source catalogue.
+  const channels = new Map<string, BundleCamera>();
   async function resolveEntityContent(ent: Entity): Promise<{
     contentType: CellContentType;
     cameraId: string | null;
@@ -347,6 +351,20 @@ export async function generateBundle(
     localStorage?: Record<string, string>;
   }> {
     let localStorage: Record<string, string> | undefined;
+    if (ent.type === "iptv") {
+      const id = ent.id;
+      if (!ent.iptv_url_encrypted) return { contentType: "none", cameraId: null, webUrl: null, htmlContent: null };
+      if (!channels.has(id)) channels.set(id, {
+        id, type: "iptv", name: ent.name, device_id: null, device_name: null, camera_number: null,
+        labels: [], capabilities: [], enabled: true, last_seen_at: null, simple_vms_managed: false,
+        recording_config: {}, onvif_host: null, onvif_port: null, onvif_username: null,
+        onvif_password_encrypted: null, playback_username: null, playback_password_encrypted: null,
+        event_source: "none", event_sink: "none", event_callback_token: "", stream_policy: "main",
+        streams: [{ id, name: "Live", role: "main", profile_token: null, width: null, height: null,
+          framerate: null, encoding: null, rtsp_uri: secrets.decryptString(ent.iptv_url_encrypted, "iptv-channel") }],
+      });
+      return { contentType: "camera", cameraId: id, webUrl: null, htmlContent: null };
+    }
     if (ent.type === "ablesign" && ent.ablesign_screen_id) {
       const screen = await repo.getAbleSignScreen(ent.ablesign_screen_id);
       if (screen) {
@@ -374,7 +392,7 @@ export async function generateBundle(
   }
 
   const operatorContent = !viewer && kiosk.operator_console_enabled
-    ? (await repo.listEntities()).filter((entity) => entity.type !== "camera")
+    ? (await repo.listEntities()).filter((entity) => entity.type !== "camera" && entity.type !== "iptv")
     : [];
 
   async function buildLayouts(displayId: string, defaultLayoutId: string | null): Promise<BundleLayout[]> {
@@ -448,6 +466,8 @@ export async function generateBundle(
           html_content: htmlContent,
           cooling_timeout_seconds: c.cooling_timeout_seconds,
           fit: c.fit,
+          audio_enabled: c.options?.["audio"] === true && (contentType === "camera" ||
+            resolveWebPermissions(actionEntity?.web_permissions_json).audio),
           // Blocks cannot override entity authentication.
           smart_url: cellSmartUrl,
           web_actions: cellWebActions(c, actionEntity),
@@ -477,6 +497,8 @@ export async function generateBundle(
               is_default: false,
               cells: [{
                 ...entityCell,
+                // Shared fullscreen layouts have no originating block.
+                audio_enabled: false,
                 view_id: `virtual:${ent.id}`,
                 row: 0,
                 col: 0,
@@ -576,6 +598,7 @@ export async function generateBundle(
     const assignedIds = new Set(bundleDisplays.flatMap((display) => display.layouts.flatMap((layout) => layout.cells.flatMap((cell) => cell.content_type === "camera" && cell.camera_id ? [cell.camera_id] : []))));
     cameras = [];
     for (const id of assignedIds) {
+      if (channels.has(id)) continue;
       const camera = await repo.getCameraById(id);
       if (camera?.enabled) cameras.push(camera);
     }
@@ -608,7 +631,7 @@ export async function generateBundle(
   }
 
   phase = "build-cameras";
-  const bundleCameras: BundleCamera[] = [];
+  const bundleCameras: BundleCamera[] = [...channels.values()];
   for (const cam of cameras) {
     phase = `build-camera-streams:${cam.id}`;
     const streams = await repo.listCameraStreams(cam.id);

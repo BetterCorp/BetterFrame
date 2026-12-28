@@ -159,7 +159,7 @@ class ViewerSession internal constructor(context: Context, private val listener:
     private val worker = Executors.newSingleThreadScheduledExecutor()
     // Projection is independent of potentially slow network I/O, so local touch/remote actions stay responsive.
     private val renderer = Executors.newSingleThreadScheduledExecutor()
-    private data class RenderSnapshot(val raw: String, val server: String, val encryptKey: String?, val cookieReady: Boolean, val epoch: Int)
+    private data class RenderSnapshot(val raw: String, val server: String, val encryptKey: String?, val cookieReady: Boolean, val epoch: Int, val routingRevision: String?)
     @Volatile private var renderSnapshot: RenderSnapshot? = null
     private data class PowerAssignment(val displayId: String, val epoch: Int)
     @Volatile private var powerAssignment: PowerAssignment? = null
@@ -904,7 +904,9 @@ class ViewerSession internal constructor(context: Context, private val listener:
         val identity = state.optJSONObject("identity") ?: JSONObject()
         val encryptKey = identity.textValue("encrypt_key") ?: identity.textValue("cluster_key")
         updatePowerAssignment(assignedDisplayId(raw), activeEpoch)
-        renderSnapshot = RenderSnapshot(raw, serverUrl, encryptKey, dashboardSessionReady, activeEpoch)
+        // An unsuccessful attempt must not consume the tile key for a later successful retry.
+        val routingRevision = appliedRoutingRevision(hostnameReport)
+        renderSnapshot = RenderSnapshot(raw, serverUrl, encryptKey, dashboardSessionReady, activeEpoch, routingRevision)
         renderWork(::renderAndEmit)
     }
 
@@ -937,11 +939,14 @@ class ViewerSession internal constructor(context: Context, private val listener:
                         val username = camera.optString("username").takeIf { it.isNotBlank() && it != "null" }
                         val encrypted = camera.optString("encryptedPassword").takeIf { it.isNotBlank() && it != "null" }
                         for (name in listOf("uri", "fallbackUri")) camera.optString(name).takeIf { it.isNotBlank() && it != "null" }?.let { value ->
-                            val resolved = NativeCore.cameraUri(value, username, encrypted, snapshot.encryptKey)
+                            val resolved = if (camera.optBoolean("iptv") && android.net.Uri.parse(value).scheme in listOf("https", "http"))
+                                value else NativeCore.cameraUri(value, username, encrypted, snapshot.encryptKey)
                             camera.put(name, resolved ?: JSONObject.NULL)
                             val hostname = resolved?.let { android.net.Uri.parse(it).host }
                             camera.put(name + "Destination", hostname?.let(HostnamePlayback::target) ?: JSONObject.NULL)
                         }
+                        // A variant or segment may be routed even if the manifest host is unchanged.
+                        if (camera.optBoolean("iptv")) camera.put("routingRevision", snapshot.routingRevision)
                         camera.remove("username"); camera.remove("encryptedPassword")
                         if (camera.isNull("uri")) {
                             cell.put("kind", "placeholder").put("camera", JSONObject.NULL)
@@ -1043,4 +1048,9 @@ class ViewerSession internal constructor(context: Context, private val listener:
     private fun capabilities() = JSONArray(listOf("android", "android-viewer", "android-viewer-v1", "android-standby-v1", "rtsp", "web", "html", "touch", "dpad")).apply {
         if (HostnamePlayback.supported()) put("hostname-overrides-v1")
     }
+}
+
+internal fun appliedRoutingRevision(report: JSONObject?): String? {
+    if (report?.optString("state") != "applied") return null
+    return (report.opt("revision") as? String)?.takeIf { it.isNotBlank() && it != "null" }
 }

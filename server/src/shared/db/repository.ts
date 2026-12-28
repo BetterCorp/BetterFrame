@@ -1155,7 +1155,7 @@ export class Repository {
     if (input.entity_id != null) {
       const ent = await this.getEntityById(input.entity_id);
       if (ent) {
-        contentType = ent.type === "dashboard" ? "web" : ent.type;
+        contentType = ent.type === "dashboard" ? "web" : ent.type === "iptv" ? "camera" : ent.type;
         cameraId = ent.type === "camera" ? ent.camera_id : null;
         webUrl =
           ent.type === "web" ? ent.web_url :
@@ -1217,7 +1217,7 @@ export class Repository {
     }
     const ent = await this.getEntityById(entityId);
     if (!ent) return;
-    const cellContentType = ent.type === "dashboard" ? "web" : ent.type;
+    const cellContentType = ent.type === "dashboard" ? "web" : ent.type === "iptv" ? "camera" : ent.type;
     const cellWebUrl =
       ent.type === "web" ? ent.web_url :
       ent.type === "dashboard" && ent.dashboard_id ? `/dash/${ent.dashboard_id}` :
@@ -1243,7 +1243,7 @@ export class Repository {
   }
 
   /** Merge one independently edited option atomically; other option writers use this too. */
-  async updateLayoutCellOption(id: string, key: "web_actions" | "overlay", value: unknown | null): Promise<void> {
+  async updateLayoutCellOption(id: string, key: "audio" | "web_actions" | "overlay", value: unknown | null): Promise<void> {
     await assertSimpleVmsWritable(this.adapter, "cell", id);
     // JSON null is not SQL NULL; legacy scalars/arrays also need an object before editing a key.
     const objectOptions = "CASE WHEN jsonb_typeof(options) = 'object' THEN options ELSE '{}'::jsonb END";
@@ -3189,6 +3189,47 @@ export class Repository {
     return r ? rowToEntity(r as Record<string, unknown>) : null;
   }
 
+  async iptvSources() {
+    return this._all<{ id: string; name: string }>("SELECT id, name FROM iptv_sources ORDER BY name");
+  }
+
+  async iptvSource(id: string) {
+    return this._get<{ catalogue_encrypted: string }>("SELECT catalogue_encrypted FROM iptv_sources WHERE id = ?", [id]);
+  }
+
+  async saveIptvSource(name: string, catalogue: string) {
+    const id = uuidv7();
+    await this._run("INSERT INTO iptv_sources VALUES (?, ?, ?)", [id, name, catalogue]);
+    return id;
+  }
+
+  async refreshIptvSource(id: string, catalogue: string) {
+    await this._run("UPDATE iptv_sources SET catalogue_encrypted = ? WHERE id = ?", [catalogue, id]);
+  }
+
+  async deleteIptvSource(id: string) {
+    await this._run("DELETE FROM iptv_sources WHERE id = ?", [id]);
+  }
+
+  async iptvKeys() {
+    return new Set((await this._all<{ iptv_key: string }>("SELECT iptv_key FROM entities WHERE iptv_key IS NOT NULL")).map(row => row.iptv_key));
+  }
+
+  async addIptvChannel(channel: import("../iptv.js").Channel, encryptedUrl: string) {
+    const id = uuidv7();
+    for (const name of [channel.name, channel.name.slice(0, 115) + " (" + channel.key.slice(0, 10) + ")"]) {
+      const row = await this._get(`INSERT INTO entities (id, name, type, description, iptv_key, iptv_url_encrypted)
+        VALUES (?, ?, 'iptv', ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`,
+        [id, name, channel.group, channel.key, encryptedUrl]);
+      if (row) {
+        void this.notify("entities", "create", id);
+        return true;
+      }
+      if (await this._get("SELECT id FROM entities WHERE iptv_key = ?", [channel.key])) return true;
+    }
+    return false;
+  }
+
   async createEntity(input: {
     name: string;
     type: EntityType;
@@ -3267,7 +3308,7 @@ export class Repository {
     // entities materialise as `web` cells pointing at /dash/<dashboard_id>.
     const ent = await this.getEntityById(id);
     if (!ent) return;
-    const cellContentType = ent.type === "dashboard" ? "web" : ent.type;
+    const cellContentType = ent.type === "dashboard" ? "web" : ent.type === "iptv" ? "camera" : ent.type;
     const cellWebUrl =
       ent.type === "web" ? ent.web_url :
       ent.type === "dashboard" && ent.dashboard_id ? `/dash/${ent.dashboard_id}` :

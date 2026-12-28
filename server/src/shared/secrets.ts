@@ -154,14 +154,9 @@ function loadServerKey(config: SecretsConfig, log: SecretsLog): Buffer {
 // ---- base64url helpers ------------------------------------------------------
 
 function b64u(buf: Buffer): string {
-  return buf
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  return buf.toString("base64url");
 }
 
 function b64uDecode(s: string): Buffer {
-  const padded = s + "=".repeat((4 - (s.length % 4)) % 4);
-  return Buffer.from(padded.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+  return Buffer.from(s, "base64url");
 }

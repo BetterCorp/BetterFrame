@@ -32,6 +32,7 @@ import { acknowledgeIoBox, bindIoBoxProvisioning, claimIoBox } from "../../share
 import { initiatePairing, claimPairing, acknowledgePairing, PAIR_POLL_AFTER_MS, secretHash } from "../../shared/pairing.js";
 import { BundleGenerationError, generateBundle } from "../../shared/bundle.js";
 import { initNoderedBridge, type NoderedBridge } from "../../shared/nodered-bridge.js";
+import { kioskFirmwareResponse } from "./firmware-download.js";
 import { initFirmware, type FirmwareApi } from "../../shared/firmware.js";
 import { initOsUpdates, type OsUpdateApi } from "../../shared/os-updates.js";
 import { createRateLimiter } from "../../shared/rate-limit.js";
@@ -445,7 +446,7 @@ async function serveOsUpdateBundle(
 
 // ---- Pairing routes ---------------------------------------------------------
 
-function registerPairingRoutes(
+export function registerPairingRoutes(
   app: H3,
   repo: Repository,
   auth: AuthApi,
@@ -593,15 +594,7 @@ function registerPairingRoutes(
       throw createError({ statusCode: 404, statusMessage: "release not found" });
     }
 
-    const buf = await firmware.readBlob(release.artifact_path, release.sha256);
-    return new Response(buf, {
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-length": String(buf.length),
-        "x-bf-sha256": release.sha256,
-        "x-bf-signature": release.signature,
-      },
-    });
+    return kioskFirmwareResponse(release, "public");
   });
 
   // Public stable-channel OS bootstrap. RAUC verifies the bundle signature
@@ -1735,17 +1728,7 @@ export function registerKioskRoutes(
       throw createError({ statusCode: 404, statusMessage: "release not found" });
     }
 
-    const buf = await firmware.readBlob(release.artifact_path, release.sha256);
-    return new Response(buf, {
-      status: 200,
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-length": String(buf.length),
-        "x-bf-sha256": release.sha256,
-        "x-bf-signature": release.signature,
-        "x-bf-version": release.version,
-      },
-    });
+    return kioskFirmwareResponse(release, "kiosk");
   });
 
   /**

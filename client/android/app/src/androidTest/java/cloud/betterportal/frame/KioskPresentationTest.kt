@@ -88,6 +88,7 @@ class KioskPresentationTest {
                     val sizeSp = code.textSize / activity.resources.displayMetrics.scaledDensity
                     assertTrue("Pairing code must be readable at a distance ($sizeSp sp)", sizeSp >= 40f)
                     assertFullyVisible(code)
+                    assertFullyVisible(views.single { it.tag == "connection-status" })
                     assertFullyVisible(views.single { it.tag == "kiosk-details" })
                     assertFalse("Do not put a server form on the kiosk screen", views.any { it is EditText && it.isShown })
                     val menu = views.single { it.contentDescription == "Kiosk menu" }
@@ -273,6 +274,34 @@ class KioskPresentationTest {
             "requests=$requestPaths screenshot=$captured"
     }
 
+    @Test fun compactPlaceholderPrioritizesReasonOverLongLabel() {
+        launch().use { scenario ->
+            scenario.onActivity { activity ->
+                val reason = "Camera offline"
+                val label = "North Corridor Service Entrance Display camera"
+                val tile = PlaceholderTile(activity, label, reason)
+                val density = activity.resources.displayMetrics.density
+                val width = (180 * density).toInt()
+                val height = (72 * density).toInt()
+                tile.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                tile.layout(0, 0, width, height)
+                val state = descendants(tile).filterIsInstance<TextView>().single { it.text.toString() == reason }
+                assertEquals(View.VISIBLE, state.visibility)
+                assertEquals(height, state.height)
+                assertTrue(state.layout.height <= state.height)
+                assertEquals("$label. $reason", state.contentDescription)
+                tile.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height * 3, View.MeasureSpec.EXACTLY))
+                tile.layout(0, 0, width, height * 3)
+                assertTrue(state.contentDescription == null)
+                assertEquals(View.VISIBLE, descendants(tile).filterIsInstance<TextView>()
+                    .single { it.text.toString() == label }.visibility)
+                tile.release()
+            }
+        }
+    }
+
     @Test fun displayGridUsesTheWholeWindowWithoutPersistentToolbarRows() {
         launch().use { scenario ->
             scenario.onActivity { activity ->
@@ -392,6 +421,7 @@ class KioskPresentationTest {
                 assertEquals("ABC123", code.text.toString())
                 assertFullyVisible(code)
                 assertPairingGlyphsFit(code)
+                assertFullyVisible(views.single { it.tag == "connection-status" })
                 assertFullyVisible(views.single { it.tag == "kiosk-details" })
                 assertEquals("Waiting for pairing approval", views.filterIsInstance<TextView>()
                     .single { it.tag == "connection-status" }.text.toString())

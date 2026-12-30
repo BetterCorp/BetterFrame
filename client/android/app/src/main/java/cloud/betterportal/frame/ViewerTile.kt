@@ -76,21 +76,43 @@ abstract class ViewerTile(context: Context) : FrameLayout(context) {
 class PlaceholderTile(context: Context, label: String, reason: String, onActivate: (() -> Unit)? = null) : ViewerTile(context) {
     init {
         setBackgroundColor(Color.BLACK)
-        val content = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
         val logo = ImageView(context).apply {
             contentDescription = "BetterFrame"
             setImageResource(R.drawable.betterframe_wordmark)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        content.addView(logo, LinearLayout.LayoutParams(-1, 0, 1f).apply {
-            topMargin = (16 * resources.displayMetrics.density).toInt()
+        val name = message(label).apply {
+            setPadding(4, 0, 4, 0)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(12, 56, 2, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        val state = message(reason).apply {
+            setPadding(4, 0, 4, 0)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(12, 48, 2, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        val content = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val heightDp = MeasureSpec.getSize(heightMeasureSpec) / resources.displayMetrics.density
+                // Leave the whole cell for the reason when space is scarce.
+                logo.visibility = if (heightDp >= 160) View.VISIBLE else View.GONE
+                val showName = label.isNotBlank() && heightDp >= 96
+                name.visibility = if (showName) View.VISIBLE else View.GONE
+                val description = if (!showName && label.isNotBlank()) "$label. $reason" else null
+                if (state.contentDescription != description) state.contentDescription = description
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        content.addView(logo, LinearLayout.LayoutParams(-1, 0, 2f).apply {
+            topMargin = (12 * resources.displayMetrics.density).toInt()
             marginStart = topMargin; marginEnd = topMargin
         })
-        content.addView(message(if (label.isBlank()) reason else "$label\n$reason"),
-            LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(name, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(state, LinearLayout.LayoutParams(-1, 0, 2f))
         addView(content, LayoutParams(-1, -1))
         isFocusable = true
         if (onActivate != null) setOnClickListener { onActivate() }

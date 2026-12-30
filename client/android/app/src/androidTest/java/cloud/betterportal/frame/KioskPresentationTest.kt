@@ -88,6 +88,7 @@ class KioskPresentationTest {
                     val sizeSp = code.textSize / activity.resources.displayMetrics.scaledDensity
                     assertTrue("Pairing code must be readable at a distance ($sizeSp sp)", sizeSp >= 40f)
                     assertFullyVisible(code)
+                    assertFullyVisible(views.single { it.tag == "connection-status" })
                     assertFullyVisible(views.single { it.tag == "kiosk-details" })
                     assertFalse("Do not put a server form on the kiosk screen", views.any { it is EditText && it.isShown })
                     val menu = views.single { it.contentDescription == "Kiosk menu" }
@@ -420,6 +421,7 @@ class KioskPresentationTest {
                 assertEquals("ABC123", code.text.toString())
                 assertFullyVisible(code)
                 assertPairingGlyphsFit(code)
+                assertFullyVisible(views.single { it.tag == "connection-status" })
                 assertFullyVisible(views.single { it.tag == "kiosk-details" })
                 assertEquals("Waiting for pairing approval", views.filterIsInstance<TextView>()
                     .single { it.tag == "connection-status" }.text.toString())

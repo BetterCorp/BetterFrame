@@ -43,7 +43,7 @@ internal class KioskSetupView(context: Context) : LinearLayout(context) {
         tag = "kiosk-details"
         gravity = Gravity.START
         typeface = Typeface.MONOSPACE
-        setPadding(dp(20), dp(8), dp(68), dp(12))
+        setPadding(dp(20), dp(if (compact) 4 else 8), dp(68), dp(if (compact) 4 else 12))
     }
 
     private val logo = ImageView(context).apply {
@@ -94,12 +94,12 @@ internal class KioskSetupView(context: Context) : LinearLayout(context) {
         val content = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(24), dp(if (compact) 12 else 32), dp(24), dp(12))
+            setPadding(dp(24), dp(if (compact) 4 else 32), dp(24), dp(if (compact) 4 else 12))
         }
         content.addView(logo, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 64 else 118)))
         fun addLabel(view: View, height: Int = LayoutParams.WRAP_CONTENT, margin: Int = 12) {
             content.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, height).apply {
-                topMargin = dp(if (compact) margin / 2 else margin)
+                topMargin = dp(if (compact) maxOf(2, margin / 4) else margin)
             })
         }
         addLabel(heading, margin = 24)

@@ -137,10 +137,16 @@ impl Panel {
 
     pub fn mark(&self) {
         let mark = super::logo_picture(super::BETTERFRAME_MARK_PNG, 256, 256, "cell-logo");
-        self.stack.append(&mark);
+        let frame = gtk::Overlay::new();
+        frame.set_halign(gtk::Align::Center);
+        mark.set_size_request(-1, -1);
+        mark.set_halign(gtk::Align::Fill);
+        mark.set_valign(gtk::Align::Fill);
+        frame.add_overlay(&mark);
+        self.stack.append(&frame);
         self.area.connect_resize(move |_, w, h| {
             let side = (w.min(h) / 4).max(1);
-            mark.set_size_request(side, side);
+            frame.set_size_request(side, side);
         });
     }
 
@@ -253,4 +259,15 @@ pub(super) fn check_sizes(window: &gtk::ApplicationWindow) {
                 .unwrap();
         }
     }
+
+    let view = super::placeholder(Some("No content assigned"));
+    window.set_default_size(320, 180);
+    window.set_child(Some(&view));
+    settle();
+    let label = find_label(&view, "bf-placeholder-text").unwrap();
+    let frame = label.prev_sibling().unwrap();
+    let mark = frame.first_child().unwrap();
+    let side = view.width().min(view.height()) / 4;
+    assert_eq!((mark.width(), mark.height()), (side, side));
+    assert!(label.parent().unwrap().height() <= view.height());
 }

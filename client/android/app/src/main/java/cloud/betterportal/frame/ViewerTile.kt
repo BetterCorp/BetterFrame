@@ -97,7 +97,10 @@ class PlaceholderTile(context: Context, label: String, reason: String, onActivat
                 val heightDp = MeasureSpec.getSize(heightMeasureSpec) / resources.displayMetrics.density
                 // Leave the whole cell for the reason when space is scarce.
                 logo.visibility = if (heightDp >= 160) View.VISIBLE else View.GONE
-                name.visibility = if (label.isNotBlank() && heightDp >= 96) View.VISIBLE else View.GONE
+                val showName = label.isNotBlank() && heightDp >= 96
+                name.visibility = if (showName) View.VISIBLE else View.GONE
+                val description = if (!showName && label.isNotBlank()) "$label. $reason" else null
+                if (state.contentDescription != description) state.contentDescription = description
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
         }.apply {

@@ -273,6 +273,26 @@ class KioskPresentationTest {
             "requests=$requestPaths screenshot=$captured"
     }
 
+    @Test fun compactPlaceholderPrioritizesReasonOverLongLabel() {
+        launch().use { scenario ->
+            scenario.onActivity { activity ->
+                val reason = "Camera offline"
+                val tile = PlaceholderTile(activity, "North Corridor Service Entrance Display camera", reason)
+                val density = activity.resources.displayMetrics.density
+                val width = (180 * density).toInt()
+                val height = (72 * density).toInt()
+                tile.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                tile.layout(0, 0, width, height)
+                val state = descendants(tile).filterIsInstance<TextView>().single { it.text.toString() == reason }
+                assertEquals(View.VISIBLE, state.visibility)
+                assertEquals(height, state.height)
+                assertTrue(state.layout.height <= state.height)
+                tile.release()
+            }
+        }
+    }
+
     @Test fun displayGridUsesTheWholeWindowWithoutPersistentToolbarRows() {
         launch().use { scenario ->
             scenario.onActivity { activity ->

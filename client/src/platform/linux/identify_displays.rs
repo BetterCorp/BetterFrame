@@ -2,14 +2,14 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use gtk4::{self as gtk, Application, ApplicationWindow, Label, Orientation, prelude::*};
+use gtk4::{self as gtk, Application, ApplicationWindow, prelude::*};
 use serde::Deserialize;
 
 use crate::cec::{sway_output_power, sway_sleeping_outputs};
 
 use super::{
-    BETTERFRAME_LOGO_PNG, CURRENT_BUNDLE, DISPLAYS, DisplayTopology, PAIRING_CODE_FONT_SIZE_PX,
-    assigned_monitor, cache_gtk_outputs, hide_cursor_on, logo_picture, normalized_output_name,
+    CURRENT_BUNDLE, DISPLAYS, DisplayTopology, Panel, Role,
+    assigned_monitor, cache_gtk_outputs, hide_cursor_on, normalized_output_name,
     query_display_topology,
 };
 
@@ -212,7 +212,7 @@ pub(super) fn refresh(
             };
             let index = output_names.iter().position(|output| output == name);
             let label = index.map_or(name.as_str(), |index| state.display_name(name, index));
-            let content = identification_content(&state.kiosk_name, label);
+            let content = identification_content(&state.kiosk_name, label, None);
             if let Some(overlay) = assigned.get(monitor) {
                 state.add_overlay(overlay.clone(), content);
             } else if let Some((_, overlay)) = pairing_surface
@@ -255,48 +255,14 @@ pub(super) fn refresh(
     })
 }
 
-fn identification_content(kiosk_name: &str, display_name: &str) -> gtk::Widget {
-    let surface = gtk::CenterBox::new();
-    surface.set_orientation(Orientation::Vertical);
-    surface.add_css_class("bf-identify-display");
-
-    let names = gtk::Box::new(Orientation::Vertical, 12);
-    names.set_margin_start(24);
-    names.set_margin_end(24);
-    let logo = logo_picture(BETTERFRAME_LOGO_PNG, 360, 88, "identify-logo");
-    logo.set_size_request(-1, -1);
-    logo.set_margin_bottom(16);
-    names.append(&logo);
-    for (name, class) in [
-        (kiosk_name, "identify-kiosk-name"),
-        (display_name, "identify-display-name"),
-    ] {
-        let label = Label::new(Some(name));
-        label.add_css_class(class);
-        label.set_justify(gtk::Justification::Center);
-        label.set_wrap(true);
-        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_max_width_chars(32);
-        names.append(&label);
+pub(super) fn identification_content(kiosk_name: &str, display_name: &str, id: Option<&str>) -> gtk::Widget {
+    let panel = Panel::new();
+    panel.label(Role::Title, kiosk_name, "identify-kiosk-name");
+    panel.label(Role::Display, display_name, "identify-display-name");
+    if let Some(id) = id {
+        panel.label(Role::Detail, id, "info-detail");
     }
-    surface.set_center_widget(Some(&names));
-    surface.upcast()
-}
-
-pub(super) fn install_style(display: &gtk::gdk::Display) {
-    let css = gtk::CssProvider::new();
-    css.load_from_string(&format!(
-        "
-        .bf-identify-display {{ background-color: #000; color: #fff; }}
-        .bf-identify-display .identify-kiosk-name {{ color: #ccc; font-size: 24px; }}
-        .bf-identify-display .identify-display-name {{ font-size: {PAIRING_CODE_FONT_SIZE_PX}px; font-weight: 700; }}
-    "
-    ));
-    gtk::style_context_add_provider_for_display(
-        display,
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    panel.overlay.upcast()
 }
 
 #[cfg(test)]
@@ -320,20 +286,8 @@ pub(super) fn test_identification_on_two_outputs(
     assert_eq!(set(app, pairing, command()), 2);
 
     fn labels(content: gtk::Widget) -> (String, String) {
-        let names = content
-            .downcast::<gtk::CenterBox>()
-            .unwrap()
-            .center_widget()
-            .unwrap();
-        assert!(names.first_child().unwrap().has_css_class("identify-logo"));
-        let kiosk = names
-            .first_child()
-            .unwrap()
-            .next_sibling()
-            .unwrap()
-            .downcast::<Label>()
-            .unwrap();
-        let output = names.last_child().unwrap().downcast::<Label>().unwrap();
+        let kiosk = super::information::find_label(&content, "identify-kiosk-name").unwrap();
+        let output = super::information::find_label(&content, "identify-display-name").unwrap();
         (kiosk.text().to_string(), output.text().to_string())
     }
 

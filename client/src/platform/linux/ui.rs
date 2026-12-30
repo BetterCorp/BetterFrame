@@ -1,3 +1,6 @@
+#[path = "information.rs"]
+mod information;
+use information::{Panel, Role};
 #[path = "identify_displays.rs"]
 mod identify_displays;
 #[path = "smart_url.rs"]
@@ -194,7 +197,6 @@ thread_local! {
 }
 
 const APP_ID: &str = "cloud.betterportal.frame";
-const PAIRING_CODE_FONT_SIZE_PX: u32 = 72;
 const BETTERFRAME_LOGO_PNG: &[u8] = include_bytes!("../../../assets/betterframe-logo-dark.png");
 const BETTERFRAME_MARK_PNG: &[u8] = include_bytes!("../../../assets/betterframe-mark.png");
 
@@ -217,6 +219,21 @@ pub fn build_app() -> Application {
     app
 }
 
+fn install_kiosk_style(window: &ApplicationWindow) {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string("window, .bf-info, .bf-sleep-screen { background-color: #000000; }
+        .update-banner { color: #fff; background: rgba(0,0,0,0.82); padding: 6px 14px; border-radius: 4px; margin: 8px; }
+        .bf-info label { color: #fff; }
+        .bf-info .info-detail, .bf-info .identify-kiosk-name { color: #cbd5e1; }
+        .bf-info .term-warn, .bf-info .term-code { color: #ff6262; }
+        .bf-info.bf-cam-error { background-color: #1a0000; }");
+    gtk::style_context_add_provider_for_display(
+        &WidgetExt::display(window),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
 fn activate(app: &Application) {
     // Create the initial pairing window. Multi-display windows are spawned
     // later once we receive a bundle.
@@ -226,15 +243,7 @@ fn activate(app: &Application) {
         .fullscreened(true)
         .build();
 
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string("window { background-color: #000000; } .kiosk-hidden-cursor, .kiosk-hidden-cursor * { cursor: none; }");
-    gtk::style_context_add_provider_for_display(
-        &WidgetExt::display(&pairing_window),
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-    identify_displays::install_style(&WidgetExt::display(&pairing_window));
-
+    install_kiosk_style(&pairing_window);
     hide_cursor_on(&pairing_window);
     show_logo(&pairing_window);
     let background = !std::path::Path::new("/etc/betterframe/os-version").exists()
@@ -800,7 +809,6 @@ fn standby_display(display_id: Option<&str>) {
 fn build_sleep_screen(display_id: &str) -> gtk::Widget {
     let overlay = gtk::Overlay::new();
     overlay.add_css_class("bf-sleep-screen");
-    add_css(&overlay, ".bf-sleep-screen { background-color: #000; }");
     let surface = gtk::Fixed::new();
     surface.set_hexpand(true);
     surface.set_vexpand(true);
@@ -811,11 +819,14 @@ fn build_sleep_screen(display_id: &str) -> gtk::Widget {
     let started = Instant::now();
     surface.add_tick_callback(move |surface, _| {
         let elapsed = started.elapsed().as_secs_f64();
-        // Keep the logo below half the available area, even during a mode
-        // change when GTK may briefly allocate a very small surface.
-        let scale = (surface.width() as f32 / 480.0)
-            .min(surface.height() as f32 / 118.0)
-            .clamp(0.0, 1.0);
+        // Avoid applying a stale transform while the mode is changing.
+        if logo.width() < 1 || logo.height() < 1 {
+            return gtk::glib::ControlFlow::Continue;
+        }
+        // Keep the dim mark within a fifth of the screen width.
+        let scale = (surface.width() as f32 / (5 * logo.width()) as f32)
+            .min(surface.height() as f32 / (6 * logo.height()) as f32)
+            .min(4.0);
         let x = crate::core::display_power::bounce_position(
             elapsed,
             17.0,
@@ -1731,77 +1742,28 @@ fn add_demo_control(overlay: &gtk::Overlay) {
 }
 
 fn show_pairing_code(window: &ApplicationWindow, code: &str, status: &str) {
-    // Polling updates text in place so the Demo control retains keyboard focus.
+    // Update labels in place so the Demo button retains keyboard focus.
     if let Some(overlay) = window.child().and_downcast::<gtk::Overlay>() {
         if overlay.widget_name() == "betterframe-pairing-screen" {
-            if let Some(vbox) = overlay.child().and_downcast::<GtkBox>() {
-                let mut child = vbox.first_child();
-                while let Some(widget) = child {
-                    child = widget.next_sibling();
-                    if let Some(label) = widget.downcast_ref::<Label>() {
-                        match widget.widget_name().as_str() {
-                            "betterframe-pairing-code" => label.set_text(code),
-                            "betterframe-pairing-status" => label.set_text(status),
-                            _ => {}
-                        }
-                    }
+            for (class, text) in [("pairing-code", code), ("pairing-hint", status)] {
+                if let Some(label) = information::find_label(overlay.upcast_ref(), class) {
+                    label.set_text(text);
                 }
             }
             add_demo_control(&overlay);
             return;
         }
     }
-    let vbox = GtkBox::new(Orientation::Vertical, 20);
-    vbox.set_valign(gtk::Align::Center);
-    vbox.set_halign(gtk::Align::Center);
-    vbox.set_vexpand(true);
-
-    let title = logo_picture(BETTERFRAME_LOGO_PNG, 360, 88, "pairing-logo");
-
-    let code_label = Label::new(Some(code));
-    code_label.set_widget_name("betterframe-pairing-code");
-    add_css(
-        &code_label,
-        &format!(
-            ".code {{ font-size: {PAIRING_CODE_FONT_SIZE_PX}px; color: #fff; font-weight: 700; letter-spacing: 12px; font-family: monospace; }}"
-        ),
-    );
-    code_label.add_css_class("code");
-
-    let hint = Label::new(Some(status));
-    hint.set_widget_name("betterframe-pairing-status");
-    add_css(&hint, ".hint { font-size: 14px; color: #666; }");
-    hint.add_css_class("hint");
-
-    vbox.append(&title);
-    vbox.append(&code_label);
-    vbox.append(&hint);
+    let panel = Panel::new();
+    panel.overlay.set_widget_name("betterframe-pairing-screen");
+    panel.label(Role::Code, code, "pairing-code");
+    panel.label(Role::Body, status, "pairing-hint");
     if let Some(note) = os_update::last_update_note() {
-        let diagnostic = Label::new(Some(&note));
-        diagnostic.set_wrap(true);
-        diagnostic.set_max_width_chars(72);
-        vbox.append(&diagnostic);
+        panel.label(Role::Detail, &note, "info-detail");
     }
-
-    let fw_ver = server::kiosk_app_version();
-    let os_ver =
-        std::fs::read_to_string("/etc/betterframe/os-version").unwrap_or_else(|_| "unknown".into());
-    let ver_text = format!("FW: {}  OS: {}", fw_ver, os_ver.trim());
-    let ver_label = Label::new(Some(&ver_text));
-    add_css(
-        &ver_label,
-        ".ver { font-size: 11px; color: #555; margin: 8px; }",
-    );
-    ver_label.add_css_class("ver");
-    ver_label.set_halign(gtk::Align::Start);
-    ver_label.set_valign(gtk::Align::End);
-
-    let overlay = gtk::Overlay::new();
-    overlay.set_widget_name("betterframe-pairing-screen");
-    overlay.set_child(Some(&vbox));
-    overlay.add_overlay(&ver_label);
-    add_demo_control(&overlay);
-    window.set_child(Some(&overlay));
+    add_versions(&panel);
+    add_demo_control(&panel.overlay);
+    window.set_child(Some(&panel.overlay));
     window.queue_resize();
     window.queue_draw();
     mark_kiosk_healthy();
@@ -1810,30 +1772,11 @@ fn show_pairing_code(window: &ApplicationWindow, code: &str, status: &str) {
 }
 
 fn show_pairing_progress(window: &ApplicationWindow) {
-    let vbox = GtkBox::new(Orientation::Vertical, 20);
-    vbox.set_valign(gtk::Align::Center);
-    vbox.set_halign(gtk::Align::Center);
-    vbox.set_vexpand(true);
-
-    let title = logo_picture(BETTERFRAME_LOGO_PNG, 360, 88, "pairing-logo");
-
-    let status = Label::new(Some("Pairing complete"));
-    add_css(
-        &status,
-        ".pairing-status { font-size: 22px; color: #fff; font-weight: 600; }",
-    );
-    status.add_css_class("pairing-status");
-
-    let hint = Label::new(Some("Preparing kiosk"));
-    add_css(&hint, ".hint { font-size: 14px; color: #666; }");
-    hint.add_css_class("hint");
-
-    vbox.append(&title);
-    vbox.append(&spinner(36));
-    vbox.append(&status);
-    vbox.append(&hint);
-
-    window.set_child(Some(&vbox));
+    let panel = Panel::new();
+    panel.progress();
+    panel.label(Role::Title, "Pairing complete", "pairing-status");
+    panel.label(Role::Body, "Preparing kiosk", "info-detail");
+    window.set_child(Some(&panel.overlay));
 }
 
 /// Comparison-only copy: randomized transport ciphertext is not a camera
@@ -2099,13 +2042,6 @@ fn render_bundle_with_monitors(
                     .application(app)
                     .title(format!("BetterFrame — {}", bd.name))
                     .build();
-                let provider = gtk::CssProvider::new();
-                provider.load_from_string("window { background-color: #000000; } .kiosk-hidden-cursor, .kiosk-hidden-cursor * { cursor: none; }");
-                gtk::style_context_add_provider_for_display(
-                    &WidgetExt::display(&w),
-                    &provider,
-                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-                );
                 hide_cursor_on(&w);
                 let input = gtk::EventControllerLegacy::new();
                 input.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -4361,13 +4297,13 @@ mod display_tests {
         })).unwrap();
         CURRENT_SYNC_LABEL.with(|s| *s.borrow_mut() = "before sync".into());
         let content = build_empty_display_message(&bundle, Some(&bundle.displays[0]), "Empty layout");
-        let reference = content.last_child().unwrap().downcast::<Label>().unwrap();
+        let reference = information::find_label(&content, "empty-reference").unwrap();
         bundle.kiosk_name = "After".into();
         bundle.displays[0].name = "After display".into();
         CURRENT_SYNC_LABEL.with(|s| *s.borrow_mut() = "after sync".into());
         refresh_empty_display_reference(&content, &bundle, Some(&bundle.displays[0]));
         assert_eq!(reference.text().as_str(), "Kiosk: After\nDisplay: After display\nLast sync: after sync");
-        assert_eq!(content.last_child().unwrap(), reference.upcast::<gtk::Widget>(), "metadata updates in place");
+        assert_eq!(information::find_label(&content, "empty-reference").unwrap(), reference, "metadata updates in place");
 
         let mut state = DisplayState {
             window: ApplicationWindow::builder().build(), current_layout_id: Some("l".into()),
@@ -4507,6 +4443,8 @@ mod display_tests {
                         logo.width() as f32,
                         logo.height() as f32,
                     ));
+            assert!(bounds.width() <= fixed.width() as f32 / 5.0 + 1.0);
+            assert!(bounds.height() <= fixed.height() as f32 / 6.0 + 1.0);
             assert!(bounds.x() >= 0.0 && bounds.y() >= 0.0);
             assert!(bounds.x() + bounds.width() <= fixed.width() as f32);
             assert!(bounds.y() + bounds.height() <= fixed.height() as f32);
@@ -4582,6 +4520,9 @@ mod display_tests {
         let app = Application::builder().application_id("cloud.betterframe.PairingHealthTest").build();
         app.register(None::<&gtk::gio::Cancellable>).unwrap();
         let window = ApplicationWindow::builder().application(&app).build();
+        install_kiosk_style(&window);
+        hide_cursor_on(&window);
+        assert_eq!(window.cursor().and_then(|cursor| cursor.name()).as_deref(), Some("none"));
         let confirmations = std::rc::Rc::new(std::cell::Cell::new(0));
         let observed = confirmations.clone();
         render_startup_status(&window, "Starting kiosk", false, move || observed.set(observed.get() + 1));
@@ -4610,6 +4551,7 @@ mod display_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(confirmations.get(), 1);
+        information::check_sizes(&window);
         window.close();
     }
 
@@ -4769,48 +4711,25 @@ fn expire_cooling_webviews() {
 /// Hide the mouse pointer on a window. Avoid GDK's "none" cursor here because
 /// some GTK/Wayland stacks render it as a small square in the top-left corner.
 fn hide_cursor_on(window: &ApplicationWindow) {
-    window.add_css_class("kiosk-hidden-cursor");
     let blank = gtk::gdk::Cursor::from_name("none", None);
     window.set_cursor(blank.as_ref());
 }
 
+fn add_versions(panel: &Panel) {
+    let fw = server::kiosk_app_version();
+    let os = std::fs::read_to_string("/etc/betterframe/os-version").unwrap_or_else(|_| "unknown".into());
+    panel.label(Role::Detail, &format!("FW: {fw}  OS: {}", os.trim()), "info-detail");
+}
+
 fn build_logo_content(action: &str) -> gtk::Widget {
-    let vbox = GtkBox::new(Orientation::Vertical, 24);
-    vbox.set_valign(gtk::Align::Center);
-    vbox.set_halign(gtk::Align::Center);
-    vbox.set_vexpand(true);
-    vbox.set_hexpand(true);
-    vbox.append(&logo_picture(BETTERFRAME_LOGO_PNG, 480, 118, "idle-logo"));
-    vbox.append(&spinner(36));
-
+    let panel = Panel::new();
+    panel.progress();
+    panel.label(Role::Title, action, "startup-status");
     let (mac, ip) = server::startup_network_summary();
-    let status = Label::new(Some(&format!("IP: {ip}\nMAC: {mac}\nAction: {action}")));
-    status.set_xalign(0.0);
-    add_css(
-        &status,
-        ".startup-status { font-size: 13px; color: #777; font-family: monospace; }",
-    );
-    status.add_css_class("startup-status");
-    vbox.append(&status);
-
-    let fw_ver = server::kiosk_app_version();
-    let os_ver =
-        std::fs::read_to_string("/etc/betterframe/os-version").unwrap_or_else(|_| "unknown".into());
-    let ver_text = format!("FW: {}  OS: {}", fw_ver, os_ver.trim());
-    let ver_label = Label::new(Some(&ver_text));
-    add_css(
-        &ver_label,
-        ".ver { font-size: 11px; color: #555; margin: 8px; }",
-    );
-    ver_label.add_css_class("ver");
-    ver_label.set_halign(gtk::Align::Start);
-    ver_label.set_valign(gtk::Align::End);
-
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&vbox));
-    overlay.add_overlay(&ver_label);
-    add_demo_control(&overlay);
-    overlay.upcast()
+    panel.label(Role::Body, &format!("IP: {ip}\nMAC: {mac}"), "info-detail");
+    add_versions(&panel);
+    add_demo_control(&panel.overlay);
+    panel.overlay.upcast()
 }
 
 fn show_logo(window: &ApplicationWindow) {
@@ -4855,14 +4774,8 @@ fn empty_display_reference_text(bundle: &KioskBundle, display: Option<&BundleDis
 /// Update diagnostics in-place without rebuilding a preserved empty layout.
 fn refresh_empty_display_reference(content: &gtk::Widget, bundle: &KioskBundle, display: Option<&BundleDisplayWithLayouts>) {
     if !content.has_css_class("bf-unassigned-display") { return; }
-    let mut child = content.first_child();
-    while let Some(widget) = child {
-        if widget.has_css_class("empty-reference") {
-            if let Some(label) = widget.downcast_ref::<Label>() {
-                label.set_label(&empty_display_reference_text(bundle, display));
-            }
-        }
-        child = widget.next_sibling();
+    if let Some(label) = information::find_label(content, "empty-reference") {
+        label.set_label(&empty_display_reference_text(bundle, display));
     }
 }
 
@@ -4871,43 +4784,12 @@ fn build_empty_display_message(
     display: Option<&BundleDisplayWithLayouts>,
     message: &str,
 ) -> gtk::Widget {
-    let overlay = gtk::Overlay::new();
-    add_css(&overlay, ".bf-unassigned-display { background-color: #000; }");
-    overlay.add_css_class("bf-unassigned-display");
-    overlay.set_vexpand(true);
-    overlay.set_hexpand(true);
-
-    let vbox = GtkBox::new(Orientation::Vertical, 24);
-    vbox.set_valign(gtk::Align::Center);
-    vbox.set_halign(gtk::Align::Center);
-    vbox.set_vexpand(true);
-    vbox.set_hexpand(true);
-    vbox.append(&logo_picture(BETTERFRAME_LOGO_PNG, 480, 118, "idle-logo"));
-    let instruction = Label::new(Some(message));
-    instruction.set_wrap(true);
-    instruction.set_justify(gtk::Justification::Center);
-    instruction.set_max_width_chars(64);
-    instruction.set_margin_start(24);
-    instruction.set_margin_end(24);
-    add_css(&instruction, ".assignment-instruction { color: #fff; font-size: 22px; }");
-    instruction.add_css_class("assignment-instruction");
-    vbox.append(&instruction);
-    overlay.set_child(Some(&vbox));
-
-    let info = Label::new(Some(&empty_display_reference_text(bundle, display)));
-    info.set_halign(gtk::Align::Start);
-    info.set_valign(gtk::Align::End);
-    info.set_margin_start(24);
-    info.set_margin_bottom(20);
-    info.set_xalign(0.0);
-    add_css(
-        &info,
-        ".empty-reference { color: #8a8a8a; font-size: 13px; font-family: monospace; }",
-    );
-    info.add_css_class("empty-reference");
-    overlay.add_overlay(&info);
-
-    overlay.upcast()
+    let panel = Panel::new();
+    panel.overlay.add_css_class("bf-unassigned-display");
+    panel.label(Role::Title, message, "assignment-instruction");
+    panel.label(Role::Body, &empty_display_reference_text(bundle, display), "empty-reference")
+        .add_css_class("info-detail");
+    panel.overlay.upcast()
 }
 
 fn format_current_local_time() -> String {
@@ -4931,60 +4813,22 @@ fn none_cell() -> gtk::Widget {
 }
 
 fn camera_error_cell(name: &str, reason: &str) -> gtk::Widget {
-    let vbox = GtkBox::new(Orientation::Vertical, 8);
-    add_css(&vbox, ".bf-cam-error { background-color: #1a0000; }");
-    vbox.add_css_class("bf-cam-error");
-    vbox.set_valign(gtk::Align::Center);
-    vbox.set_halign(gtk::Align::Center);
-    vbox.set_vexpand(true);
-    vbox.set_hexpand(true);
-
-    let icon = Label::new(Some("⚠"));
-    add_css(&icon, "label { font-size: 36px; color: #c33; }");
-    vbox.append(&icon);
-
-    let name_label = Label::new(Some(name));
-    add_css(
-        &name_label,
-        "label { font-size: 14px; color: #c33; font-weight: 600; }",
-    );
-    vbox.append(&name_label);
-
-    let reason_label = Label::new(Some(reason));
-    add_css(
-        &reason_label,
-        "label { font-size: 12px; color: #666; margin-top: 4px; }",
-    );
-    vbox.append(&reason_label);
-
-    let retry_label = Label::new(Some("Retries on next layout render"));
-    add_css(
-        &retry_label,
-        "label { font-size: 10px; color: #444; margin-top: 8px; }",
-    );
-    vbox.append(&retry_label);
-
-    vbox.upcast()
+    let panel = Panel::plain();
+    panel.overlay.add_css_class("bf-cam-error");
+    panel.label(Role::Title, "⚠", "term-warn");
+    panel.label(Role::Title, name, "term-warn");
+    panel.label(Role::Body, reason, "camera-error");
+    panel.label(Role::Detail, "Retries on next layout render", "info-detail");
+    panel.overlay.upcast()
 }
 
 fn placeholder(text: Option<&str>) -> gtk::Widget {
-    let vbox = GtkBox::new(Orientation::Vertical, 8);
-    add_css(
-        &vbox,
-        ".bf-placeholder { background-color: #000; } .bf-placeholder-text { color: #666; font-size: 14px; }",
-    );
-    vbox.add_css_class("bf-placeholder");
-    vbox.set_valign(gtk::Align::Center);
-    vbox.set_halign(gtk::Align::Center);
-    vbox.set_vexpand(true);
-    vbox.set_hexpand(true);
-    vbox.append(&logo_picture(BETTERFRAME_MARK_PNG, 56, 56, "cell-logo"));
+    let panel = Panel::plain();
+    panel.mark();
     if let Some(text) = text {
-        let label = Label::new(Some(text));
-        label.add_css_class("bf-placeholder-text");
-        vbox.append(&label);
+        panel.label(Role::Title, text, "bf-placeholder-text");
     }
-    vbox.upcast()
+    panel.overlay.upcast()
 }
 
 fn web_spacer() -> gtk::Widget {
@@ -5173,43 +5017,17 @@ fn show_terminal_code_overlay(code: &str) {
             TERMINAL_CODE_SAVED_CHILD.with(|s| *s.borrow_mut() = Some((display_id.clone(), c.clone())));
         }
 
-        let vbox = GtkBox::new(Orientation::Vertical, 20);
-        vbox.set_valign(gtk::Align::Center);
-        vbox.set_halign(gtk::Align::Center);
-        vbox.set_vexpand(true);
-        vbox.set_hexpand(true);
-
-        let warning = Label::new(Some("⚠  REMOTE TERMINAL ACCESS  ⚠"));
-        add_css(&warning, ".term-warn { font-size: 20px; color: #ff4444; font-weight: 700; letter-spacing: 2px; }");
-        warning.add_css_class("term-warn");
-
-        let logo = logo_picture(BETTERFRAME_LOGO_PNG, 360, 88, "terminal-logo");
-
-        let code_label = Label::new(Some(code));
-        add_css(&code_label, ".term-code { font-size: 72px; color: #ff4444; font-weight: 700; letter-spacing: 12px; font-family: monospace; }");
-        code_label.add_css_class("term-code");
-
-        let hint = Label::new(Some("Enter this code in BetterFrame admin to authorize terminal"));
-        add_css(&hint, ".term-hint { font-size: 14px; color: #888; }");
-        hint.add_css_class("term-hint");
-
-        let timeout_label = Label::new(Some("Code expires in 60 seconds"));
-        add_css(&timeout_label, ".term-timeout { font-size: 12px; color: #555; margin-top: 8px; }");
-        timeout_label.add_css_class("term-timeout");
-
-        vbox.append(&warning);
-        vbox.append(&logo);
-        vbox.append(&code_label);
-        vbox.append(&hint);
-        vbox.append(&spinner(28));
-        vbox.append(&timeout_label);
-
-        add_css(&vbox, "box { background: #000; }");
-        st.content_overlay.set_child(Some(&vbox));
+        let panel = Panel::new();
+        panel.label(Role::Warning, "⚠  REMOTE TERMINAL ACCESS  ⚠", "term-warn");
+        panel.label(Role::Code, code, "term-code");
+        panel.label(Role::Body, "Enter this code in BetterFrame admin to authorize terminal", "term-hint");
+        panel.progress();
+        let timeout_label = panel.label(Role::Detail, "Code expires in 60 seconds", "info-detail");
+        st.content_overlay.set_child(Some(&panel.overlay));
         hide_all_webviews(&st.web_layer);
         st.web_layer.set_visible(false);
 
-        TERMINAL_CODE_WIDGET.with(|w| *w.borrow_mut() = Some(vbox.upcast()));
+        TERMINAL_CODE_WIDGET.with(|w| *w.borrow_mut() = Some(panel.overlay.upcast()));
         TERMINAL_OVERLAY_ACTIVE.with(|a| a.set(true));
 
         let remaining = std::rc::Rc::new(Cell::new(60u32));
@@ -5267,57 +5085,41 @@ fn dismiss_terminal_code_overlay() {
 // ---- Update progress banner -------------------------------------------------
 
 thread_local! {
-    static UPDATE_BANNER_LABEL: RefCell<Option<Label>> = RefCell::new(None);
+    static UPDATE_BANNER: RefCell<Option<gtk::Overlay>> = const { RefCell::new(None) };
 }
 
 fn show_update_banner(progress: Option<(String, u8)>) {
-    match progress {
-        Some((text, pct)) => {
-            let msg = format!("{text} — {pct}%");
-            UPDATE_BANNER_LABEL.with(|b| {
-                let existing = b.borrow();
-                if let Some(label) = existing.as_ref() {
-                    if label.parent().is_some() {
-                        label.set_text(&msg);
-                        return;
-                    }
+    UPDATE_BANNER.with(|current| {
+        let mut current = current.borrow_mut();
+        let Some((text, pct)) = progress else {
+            if let Some(banner) = current.take() {
+                if let Some(parent) = banner.parent().and_downcast::<gtk::Overlay>() {
+                    parent.remove_overlay(&banner);
                 }
-                drop(existing);
-
-                let label = Label::new(Some(&msg));
-                add_css(&label, ".update-banner { font-size: 12px; color: #fff; background: rgba(0,0,0,0.75); padding: 6px 14px; border-radius: 4px; margin: 8px; }");
-                label.add_css_class("update-banner");
-                label.set_halign(gtk::Align::Start);
-                label.set_valign(gtk::Align::End);
-
-                DISPLAYS.with(|ds| {
-                    let ds = ds.borrow();
-                    for (_, st) in ds.iter() {
-                        st.content_overlay.add_overlay(&label);
-                        return;
-                    }
-                });
-                *b.borrow_mut() = Some(label);
-            });
+            }
+            return;
+        };
+        let msg = format!("{text} — {pct}%");
+        if let Some(banner) = current.as_ref().filter(|w| w.parent().is_some()) {
+            if let Some(label) = information::find_label(banner.upcast_ref(), "update-banner") {
+                label.set_text(&msg);
+                return;
+            }
         }
-        None => {
-            UPDATE_BANNER_LABEL.with(|b| {
-                if let Some(label) = b.borrow().as_ref() {
-                    if label.parent().is_some() {
-                        label.unparent();
-                    }
-                }
-                *b.borrow_mut() = None;
-            });
-        }
-    }
+        DISPLAYS.with(|ds| {
+            if let Some(st) = ds.borrow().values().next() {
+                let banner = Panel::banner(&msg);
+                st.content_overlay.add_overlay(&banner);
+                *current = Some(banner);
+            }
+        });
+    });
 }
 
 thread_local! {
     static API_LAST_PUBLISH: RefCell<Option<Instant>> = const { RefCell::new(None) };
     static API_CATALOG: RefCell<Option<(String, serde_json::Value)>> = const { RefCell::new(None) };
-    static API_IDENTIFY: RefCell<HashMap<String, gtk::Label>> = RefCell::new(HashMap::new());
-    static API_IDENTIFY_STYLES: RefCell<Vec<gtk::glib::WeakRef<gtk::gdk::Display>>> = RefCell::new(Vec::new());
+    static API_IDENTIFY: RefCell<HashMap<String, gtk::Widget>> = RefCell::new(HashMap::new());
 }
 
 /// Sample the renderer, including timer, keyboard and server-driven changes.
@@ -5486,23 +5288,10 @@ fn local_api_command(request: crate::local_server::api::UiCommand) {
                 if asleep {
                     return Err("display is in standby; wake it first".into());
                 }
-                let label = gtk::Label::new(Some(&format!(
-                    "{}\n{}\n{}",
-                    bundle.kiosk_name, display.name, display.id
-                )));
-                label.set_halign(gtk::Align::Center);
-                label.set_valign(gtk::Align::Center);
+                let label = identify_displays::identification_content(
+                    &bundle.kiosk_name, &display.name, Some(&display.id),
+                );
                 label.set_can_target(false);
-                label.add_css_class("bf-api-identify");
-                API_IDENTIFY_STYLES.with(|styles| {
-                    let display = gtk::prelude::WidgetExt::display(&label);
-                    let mut styles = styles.borrow_mut();
-                    styles.retain(|weak| weak.upgrade().is_some());
-                    if !styles.iter().any(|weak| weak.upgrade().as_ref() == Some(&display)) {
-                        add_css(&label, ".bf-api-identify { color: white; background: #172554; padding: 36px; border: 4px solid white; border-radius: 12px; font-size: 32px; }");
-                        styles.push(display.downgrade());
-                    }
-                });
                 DISPLAYS.with(|states| {
                     let states = states.borrow();
                     let st = states.get(&command.display_id).unwrap();
@@ -5710,12 +5499,9 @@ pub fn test_local_api() {
         )["status"],
         "applied"
     );
-    assert_eq!(
-        API_IDENTIFY_STYLES.with(|styles| styles.borrow().len()),
-        1,
-        "identify styles must be registered once"
-    );
     let identifying = API_IDENTIFY.with(|labels| labels.borrow()["d"].clone());
+    assert!(information::find_label(&identifying, "identify-display-name").is_some());
+    assert_eq!(information::find_label(&identifying, "info-detail").unwrap().text(), "d");
     assert_eq!(
         run(
             json!({"request_id":"gtk-expire-during-terminal","action":"focus_camera","display_id":"d","camera_id":"camera","cell_id":"tile","duration_seconds":1})

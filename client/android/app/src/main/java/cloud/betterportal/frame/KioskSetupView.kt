@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.os.Build
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
@@ -15,7 +16,7 @@ import android.widget.TextView
 /** The same quiet, branded pairing/idle surface as the desktop kiosk. */
 internal class KioskSetupView(context: Context) : LinearLayout(context) {
     private val compact = resources.configuration.screenHeightDp < 450
-    private val muted = Color.rgb(148, 163, 184)
+    private val muted = Color.rgb(203, 213, 225)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun label(size: Float, color: Int = Color.WHITE) = TextView(context).apply {
         textSize = size
@@ -31,8 +32,6 @@ internal class KioskSetupView(context: Context) : LinearLayout(context) {
         setSingleLine()
         // Single-line mode enables scrolling, which makes autosizing ignore width.
         setHorizontallyScrolling(false)
-        setAutoSizeTextTypeUniformWithConfiguration(28, if (compact) 64 else 88, 1,
-            android.util.TypedValue.COMPLEX_UNIT_SP)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
     }
     private val instructions = label(16f, muted)
@@ -47,6 +46,47 @@ internal class KioskSetupView(context: Context) : LinearLayout(context) {
         setPadding(dp(20), dp(8), dp(68), dp(12))
     }
 
+    private val logo = ImageView(context).apply {
+        contentDescription = "BetterFrame"
+        setImageResource(R.drawable.betterframe_wordmark)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+
+    // Use the allocated viewport, including multi-window and rotated TV displays.
+    // Keep the compact phone layout and accessibility-scaled text as a minimum.
+    private var viewportWidth = 0
+    private var viewportHeight = 0
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (w > 0 && h > 0 && (w != viewportWidth || h != viewportHeight)) {
+            viewportWidth = w
+            viewportHeight = h
+            sizeContent(w, h)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun sizeContent(w: Int, h: Int) {
+        val edge = minOf(w, h) / resources.displayMetrics.density
+        val logoWidth = minOf((w * 0.60f).toInt(), (h * 1.10f).toInt())
+            .coerceAtLeast(minOf(w - dp(48), dp(if (compact) 260 else 360)))
+        logo.layoutParams.apply {
+            width = logoWidth
+            height = (logoWidth * 88 / 360).coerceAtLeast(1)
+        }
+        heading.textSize = maxOf(14f, edge * 0.036f)
+        instructions.textSize = maxOf(16f, edge * 0.044f)
+        status.textSize = maxOf(14f, edge * 0.034f)
+        details.textSize = maxOf(11f, edge * 0.025f)
+        val maxCode = maxOf(if (compact) 64 else 88, (edge * 0.145f).toInt())
+        code.layoutParams.apply {
+            height = dp(maxOf(if (compact) 84 else 112, (edge * 0.19f).toInt()))
+        }
+        code.setAutoSizeTextTypeUniformWithConfiguration(28, maxCode, 1, TypedValue.COMPLEX_UNIT_SP)
+    }
+
     init {
         tag = "kiosk-setup"
         orientation = VERTICAL
@@ -55,13 +95,6 @@ internal class KioskSetupView(context: Context) : LinearLayout(context) {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(24), dp(if (compact) 12 else 32), dp(24), dp(12))
-        }
-        val logo = ImageView(context).apply {
-            contentDescription = "BetterFrame"
-            setImageResource(R.drawable.betterframe_wordmark)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            adjustViewBounds = true
-            maxWidth = dp(480)
         }
         content.addView(logo, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 64 else 118)))
         fun addLabel(view: View, height: Int = LayoutParams.WRAP_CONTENT, margin: Int = 12) {

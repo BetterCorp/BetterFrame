@@ -710,30 +710,72 @@ pub(super) fn cell_label(cell: &BundleCell) -> String {
     cell.content_type.clone()
 }
 
+/// Measure using the same device context and font used for the final paint.
+/// Restore the original font before deleting every temporary GDI object.
+fn draw_info_text(hdc: HDC, area: RECT, text: &str, target: i32, wrap: bool) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateFontW, DT_CALCRECT, DEFAULT_CHARSET, FW_BOLD};
+    let width = area.right - area.left;
+    let height = area.bottom - area.top;
+    if width <= 0 || height <= 0 { return; }
+    let text = wide(text);
+    let family = wide("Segoe UI");
+    let flags = DT_NOPREFIX | if wrap { DT_WORDBREAK } else { DT_SINGLELINE };
+    let mut px = target.max(1);
+    loop {
+        unsafe {
+            let font = CreateFontW(-px, 0, 0, 0, FW_BOLD as i32, 0, 0, 0,
+                DEFAULT_CHARSET as u32, 0, 0, 0, 0, family.as_ptr());
+            if font == 0 { return; }
+            let previous = SelectObject(hdc, font);
+            let mut bounds = RECT { left: 0, top: 0, right: width, bottom: height };
+            DrawTextW(hdc, text.as_ptr(), -1, &mut bounds, flags | DT_CALCRECT);
+            let fits = bounds.right <= width && bounds.bottom <= height;
+            if fits || px <= 8 {
+                let mut line = area;
+                line.top += ((height - bounds.bottom) / 2).max(0);
+                DrawTextW(hdc, text.as_ptr(), -1, &mut line, flags | DT_CENTER | DT_END_ELLIPSIS);
+            }
+            SelectObject(hdc, previous);
+            DeleteObject(font);
+            if fits || px <= 8 { break; }
+            px -= (px / 10).max(1);
+        }
+    }
+}
+
 fn draw_empty_state(hdc: HDC, rect: RECT, message: &str) {
     let width = (rect.right - rect.left).max(1);
     let height = (rect.bottom - rect.top).max(1);
-    let size = (width / 2).min(height / 3).clamp(1, 128);
-    let x = rect.left + (width - size) / 2;
-    let y = rect.top + (height - size - 76).max(0) / 2;
+    let edge = width.min(height);
+    let center = rect.left + width / 2;
+    let middle = rect.top + height / 2;
+    let brand = (width * 3 / 5).min(edge * 11 / 10);
+    let size = (brand / 5).max(1);
+    let x = center - brand / 2;
+    let y = middle - edge / 4;
     unsafe {
         let brush = CreateSolidBrush(rgb(0, 0, 0));
         FillRect(hdc, &rect, brush);
         DeleteObject(brush as _);
-        // Resource 1 is the embedded BetterFrame logo used by the application.
-        // LR_SHARED keeps the icon owned by Windows across repeated paints.
+        // Keep one shared icon resource across resizes.
         let icon = LoadImageW(GetModuleHandleW(null()), 1usize as *const u16,
-            IMAGE_ICON, size, size, LR_SHARED);
-        if icon != 0 {
+            IMAGE_ICON, 256, 256, LR_SHARED);
+        if icon != 0 && size >= 8 {
             DrawIconEx(hdc, x, y, icon, size, size, 0, 0, DI_NORMAL);
         }
         SetBkMode(hdc, 1);
-        SetTextColor(hdc, rgb(229, 231, 235));
-        let mut text_rect = RECT {
-            left: rect.left + 12, top: y + size + 20,
-            right: rect.right - 12, bottom: rect.bottom - 12,
-        };
-        DrawTextW(hdc, wide(message).as_ptr(), -1, &mut text_rect, DT_CENTER | DT_TOP | DT_WORDBREAK);
+        SetTextColor(hdc, rgb(248, 250, 252));
+    }
+    draw_info_text(hdc, RECT { left: x + size, top: y, right: x + brand, bottom: y + size },
+        "BetterFrame", size * 3 / 5, false);
+    let row = |top, bottom| RECT {
+        left: rect.left + width / 20, right: rect.right - width / 20, top, bottom,
+    };
+    if let Some(code) = message.strip_prefix("BetterFrame pairing code: ") {
+        draw_info_text(hdc, row(middle, middle + edge / 12), "Pairing code", edge / 24, false);
+        draw_info_text(hdc, row(middle + edge / 12, middle + edge / 3), code, edge * 15 / 100, false);
+    } else {
+        draw_info_text(hdc, row(middle, middle + edge / 4), message, edge / 16, true);
     }
 }
 
@@ -1185,7 +1227,7 @@ mod origin_cache_tests {
                 .iter().all(|pixel| pixels[pixel * 4..pixel * 4 + 3] == [0, 0, 0]);
             // The icon occupies this region above the instruction. Checking
             // actual pixels catches missing linked resources as well as text-only UI.
-            let has_logo = (138..266).any(|y| (336..464).any(|x| {
+            let has_logo = (120..216).any(|y| (160..256).any(|x| {
                 pixels[(y * 800 + x) * 4..(y * 800 + x) * 4 + 3] != [0, 0, 0]
             }));
             SelectObject(dc, previous);
